@@ -68,3 +68,7 @@ One owner serializes ingress and its session operations. While a consumer is una
 ## Egress ordering
 
 The host serializes calls to each egress coordinator and its session authority. Preparation may happen in separate admitted buffers, while successful session commit alone orders frames on their stream. Each stream keeps its own send position. With multiple committed frames, the host preserves per-stream emission order and complete frame boundaries on an ordered byte stream. A partial write retains the original view and offset until handoff or explicit failure. See [Ordered outbound egress](architecture.md#ordered-outbound-egress).
+
+## Delivery scheduling
+
+The host schedules each read, write, shutdown, and close. It pauses reads while ingress holds a pending or accepted frame and preserves the exact write offset while the adapter reports backpressure. The adapter adds no worker or protocol scheduling. Concurrent qualification assigns each worker its own adapter contexts, ring buffers, cursors, and protocol authorities. See [Transport adapter contract](architecture.md#transport-adapter-contract).

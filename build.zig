@@ -36,7 +36,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/abi/root.zig"),
         .imports = &.{.{ .name = "types", .module = types }},
     }));
-    for ([_][]const u8{ "security", "transport" }) |name| {
+    for ([_][]const u8{"security"}) |name| {
         test_module.addImport(name, b.createModule(.{
             .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{name})),
         }));

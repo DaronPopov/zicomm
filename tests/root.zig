@@ -10,7 +10,7 @@ test "all top-level modules are importable" {
     _ = zicomm.ingress;
     _ = zicomm.egress;
     _ = @import("security");
-    _ = @import("transport");
+    _ = zicomm.transport;
     _ = zicomm.protocol;
     _ = zicomm.session;
     _ = zicomm.stream;
@@ -18,7 +18,7 @@ test "all top-level modules are importable" {
 
 test "public package exports" {
     comptime {
-        const namespaces = .{ "types", "protocol", "session", "stream", "frame", "codec", "ingress", "egress" };
+        const namespaces = .{ "types", "protocol", "session", "stream", "frame", "codec", "ingress", "egress", "transport" };
         if (@typeInfo(zicomm).@"struct".decls.len != namespaces.len)
             @compileError("unexpected Zig package exports");
         for (namespaces) |name| {
@@ -76,6 +76,8 @@ comptime {
     _ = @import("session.zig");
     _ = @import("ingress.zig");
     _ = @import("egress.zig");
+    _ = @import("transport.zig");
+    _ = @import("harness/transport.zig");
     _ = @import("harness/metrics.zig");
     _ = @import("harness/runner.zig");
     _ = @import("bench/root.zig");

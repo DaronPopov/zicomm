@@ -37,7 +37,7 @@ zig build stress -Doptimize=ReleaseFast -- --work startup --ready --json
 zig build stress -Doptimize=ReleaseFast -- --work wire --payload 65536 --cycles 12000 --json
 ```
 
-Stress accepts `--work pipeline|startup|integer|memory|wire|ingress|egress`. The default pipeline is the full independent correctness workload. Startup dispatches one no-work completion per worker. Integer updates one local accumulator and memory updates a 64 KiB private array. Wire encodes, decodes, assembles, verifies, and settles one frame per iteration, with payloads from 1 through 65,536 bytes. Use `--ready` to wait for explicit worker readiness before releasing the common event. Readiness is an experimental control. The host waits for readiness only after successful creation of all requested workers, so the partial-spawn cleanup path releases and joins the started prefix without waiting for missing workers.
+Stress accepts `--work pipeline|startup|integer|memory|wire|ingress|egress|transport`. The default pipeline is the full independent correctness workload. Startup dispatches one no-work completion per worker. Integer updates one local accumulator and memory updates a 64 KiB private array. Wire encodes, decodes, assembles, verifies, and settles one frame per iteration, with payloads from 1 through 65,536 bytes. Use `--ready` to wait for explicit worker readiness before releasing the common event. Readiness is an experimental control. The host waits for readiness only after successful creation of all requested workers, so the partial-spawn cleanup path releases and joins the started prefix without waiting for missing workers.
 
 ## Ingress qualification
 
@@ -57,4 +57,15 @@ Correctness tests cover preparation atomicity, stream and session lifecycle erro
 ```sh
 zig build bench -Doptimize=ReleaseFast -- --json
 zig build stress -Doptimize=ReleaseFast -- --work egress --extended --json
+```
+
+## Transport qualification
+
+Correctness uses bounded memory links to exercise duplex ordering, wraparound, one-byte I/O, coalesced reads, retained suffixes, half-close, injected failures, and explicit egress failure. Seeded schedules vary write and read limits across independently registered streams.
+
+Serial workloads time raw reference adapter copies, partial I/O, full in-memory frame exchanges, and backpressure probes. Each stress worker owns a separate reference link and sender and receiver sessions. This is in-memory transport qualification.
+
+```sh
+zig build bench -Doptimize=ReleaseFast -- --json
+zig build stress -Doptimize=ReleaseFast -- --work transport --extended --json
 ```

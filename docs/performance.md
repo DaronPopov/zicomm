@@ -183,3 +183,31 @@ Concurrent egress stress used the round-trip fixture with 150,000 frames per wor
 | 8 | 1,200,000 | 66.59 |
 
 All 26 prior serial workloads and both prior pipeline and ingress stress sweeps completed. These results measure hot in-memory workloads and fixture overhead. Transport I/O, acknowledgment, security, and shared-authority concurrency remain outside the measurement.
+
+## Pass 13 reference transport qualification
+
+ReleaseFast on Linux x86_64, Intel Core i7-11700, Zig 0.16.0. Each row used five measured samples after warmup and 16,384 units per sample. Each unit represents 88 wire bytes and a 64-byte equivalent payload. Raw rows time one direction only, with the opposite copy and verification outside timed batches of 64. The write rows include the write cursor. Read/write chunk sizes are upper bounds. The memory ring can split a call at wraparound.
+
+Exchange rows include egress preparation and commit, adapter and cursor steps, ingress acceptance, payload verification, and both settlements. Registry initialization and teardown are outside the serial timing. Backpressure injects one blocked read and write before each exchange and probes unsettled ingress.
+
+| Workload | Read / write cap B | Forward ring B | Registry cap / occupancy | Million units/s | Payload MiB/s | Framed MiB/s | Batch ns/unit |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Adapter write | 88 / 88 | 5,632 | — | 100.68 | 6,145 | 8,450 | 9.9 |
+| Adapter read | 88 / 88 | 5,632 | — | 209.76 | 12,803 | 17,603 | 4.8 |
+| Partial write | 88 / 17 | 5,632 | — | 17.57 | 1,072 | 1,474 | 56.9 |
+| Partial read | 11 / 88 | 5,632 | — | 41.85 | 2,554 | 3,512 | 23.9 |
+| Complete exchange | 88 / 88 | 128 | 32 / 1 | 15.09 | 921 | 1,267 | 66.3 |
+| Fragmented exchange | 11 / 17 | 128 | 32 / 1 | 5.70 | 348 | 478 | 175.5 |
+| Four-stream exchange | 88 / 88 | 128 | 32 / 24 | 13.82 | 844 | 1,160 | 72.4 |
+| Four streams with backpressure | 11 / 17 | 128 | 32 / 24 | 5.21 | 318 | 437 | 191.9 |
+
+The extended stress sweep used the backpressure fixture, with 150,000 verified exchanges per worker and five samples. Setup, teardown, release, and thread joining were included. Each worker owned separate adapter buffers and endpoint sessions.
+
+| Workers | Verified frames/sample | Median million exchanges/s |
+| ---: | ---: | ---: |
+| 1 | 150,000 | 5.13 |
+| 2 | 300,000 | 10.06 |
+| 4 | 600,000 | 19.62 |
+| 8 | 1,200,000 | 26.06 |
+
+All 33 prior serial workloads and the three prior stress sweeps also completed. These are in-memory copy and protocol measurements. Production networking, kernel and library buffering, acknowledgments, and security are outside the measurement.

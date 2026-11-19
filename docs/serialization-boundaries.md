@@ -41,3 +41,7 @@ Ingress reuses the receiver's validated header and payload workspace. It records
 ## Prepared and committed outbound bytes
 
 Egress reuses the codec to validate and encode a private frame with a placeholder sequence. All fallible encoding precedes stream commit. A successful commit patches the existing sequence field in place and returns a read-only view without a second payload copy. The output buffer stays frozen through host partial writes. Complete handoff releases the view; abandonment explicitly fails the sending session while preserving the consumed sequence. See [Ordered outbound egress](architecture.md#ordered-outbound-egress).
+
+## Adapter handoff
+
+Transport accepts wire bytes. The host advances its write cursor by the accepted prefix and holds the unchanged suffix until the next permitted call. The read cursor owns a different prefix boundary. Its bytes remain live until ingress reports consumption, independently of the count returned by transport read. Neither cursor holds session state or parses frames. See [Transport adapter contract](architecture.md#transport-adapter-contract).

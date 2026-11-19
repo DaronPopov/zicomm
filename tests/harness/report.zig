@@ -21,6 +21,8 @@ pub const Record = struct {
     capacity: usize = 0,
     occupancy: usize = 0,
     chunk_bytes: usize = 0,
+    write_chunk_bytes: usize = 0,
+    adapter_capacity: usize = 0,
     framed_bytes_per_op: usize = 0,
     working_set_bytes_per_worker: usize = 0,
     iterations: usize,
@@ -77,6 +79,8 @@ pub const Output = struct {
             if (framed_mib_per_s) |value| try self.writer.print(" framed_MiB/s={d:.1} occupancy={d} chunk_B={d}", .{
                 value, record.occupancy, record.chunk_bytes,
             });
+            if (record.adapter_capacity != 0)
+                try self.writer.print(" adapter_capacity={d} write_chunk_B={d}", .{ record.adapter_capacity, record.write_chunk_bytes });
             if (ratio) |value| try self.writer.print(" scaling={d:.2}x", .{value});
             try self.writer.writeByte('\n');
         }
