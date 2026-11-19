@@ -290,3 +290,28 @@ Linux x86_64, Intel Core i7-11700, CPython 3.15.0, Zig 0.16.0 ReleaseFast archiv
 | Four threads, sessions/s | 8,803,111 (8,173,843–8,856,143) | 3,197,913 (3,106,551–3,221,672) |
 
 Free-threaded four-worker throughput was 2.83× the one-worker result. The measurements include Python allocation and thread execution costs.
+
+### Pass 20 Python loopback
+
+Linux x86_64 on an Intel Core i7-11700 with 8 physical cores and 16 logical CPUs. All four execution modes used CPython 3.15.0 and the same combined abi3/abi3t wheel linked against the Zig 0.16.0 ReleaseFast core. Run from an environment with the installed package:
+
+```sh
+python -I python/benchmarks/network.py threads --family mixed
+python -I python/benchmarks/network.py asyncio --family network
+python -I python/benchmarks/network.py threads --family stream
+```
+
+Each case uses one warmup and three measured samples. Network and mixed cases cover 1, 2, 4, 8, 16 and 32 loopback connections at 64 B, 1 KiB and 64 KiB. Each connection exchanges 64 frames in each direction. Mixed adds 256 deterministic Python integer steps after every received frame on both endpoints. The streaming case transfers 1 MiB per connection in each direction as successive 64 KiB frames, with a requested 32 KiB send buffer. Rates count both directions. Setup includes TCP connection, native endpoint initialization, and threads or tasks reaching readiness. JSONL includes min and max, CPU percent relative to one core, p95 latency, slowest endpoint time, and cumulative process peak RSS within each workload family.
+
+| Case | Conventional threads | Free-threaded threads | Conventional asyncio | Free-threaded asyncio |
+| --- | ---: | ---: | ---: | ---: |
+| Network, 8 connections, 64 B, frames/s | 74,692 | 600,226 | 62,292 | 59,791 |
+| Mixed, 8 connections, 1 KiB, frames/s | 24,923 | 142,442 | 24,652 | 23,944 |
+| Mixed median round trip, same case | 570 µs | 105 µs | 619 µs | 644 µs |
+| Mixed CPU, same case | 140% | 810% | 100% | 100% |
+| Streaming, 32 connections, MiB/s | 107.4 | 86.4 | 76.3 | 89.3 |
+| Streaming process peak RSS, MiB | 39.0 | 109.0 | 35.0 | 42.3 |
+
+At eight connections the mixed free-threaded thread result ranged from about 133,000 to 163,000 frames/s, compared with about 23,800 to 25,100 frames/s on conventional threads. The mixed workload counted one Python computation per frame. Free-threaded threads used more CPU and memory. Single-loop asyncio remained near one CPU core on both runtimes. Pressure-limited streaming showed roughly 41–42 ms p95 send latency at 32 connections and no consistent free-threaded throughput advantage. Those timings describe the constrained socket configuration and do not identify a kernel cause.
+
+The harness also times the native frame lifecycle through Python without I/O, a TCP-only 64-byte round trip without Zicomm, and the Python computation in isolation. In the conventional threaded network run their medians were 0.31 µs, 5.92 µs and 22.23 µs respectively. These controls describe distinct workloads and are not subtracted from end-to-end timings. Small-frame samples are short, and the figures are machine-local loopback measurements.

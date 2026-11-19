@@ -75,3 +75,33 @@ finally:
 Each session owns aligned backing and bounded bookkeeping for registered streams. A session-local mutex serializes its C ABI operations, including operations on child streams. Callers can use a session from different Python threads without a transfer API. Independent sessions have separate locks. Python object creation and exception handling occur outside the mutex.
 
 Both CPython 3.15.0 runtimes passed the Linux x86_64 tests. The Zicomm arm64 macOS library cross-build passed, with macOS extension compilation and execution unverified. Python transport drivers, packaging and subinterpreter support are outside this pass. See the [native ABI guide](abi.md) for the host trust boundary and transport ownership contracts.
+
+## Trusted loopback TCP
+
+Use numeric loopback addresses such as `127.0.0.1` or `::1`. Use this API only with a trusted local peer. A loopback address alone does not authenticate another process.
+
+```python
+with zicomm.connect("127.0.0.1", 9000, timeout=5) as connection:
+    stream = connection.open_stream()
+    stream.send(b"hello")
+    response = stream.recv()
+    stream.close()
+```
+
+```python
+async with zicomm.connect_async("127.0.0.1", 9000) as connection:
+    stream = await connection.open_stream()
+    await stream.send(b"hello")
+    response = await stream.recv()
+    stream.close()
+```
+
+For a server, accept a socket with the standard library and pass it to `adopt_socket` or `adopt_socket_async`. Adoption takes ownership on success. Use a blocking socket for the synchronous form and a nonblocking socket for asyncio. Both endpoints explicitly register streams in the same order before exchanging frames. The network layer adds no negotiation messages. A synchronous connection belongs to its creating thread. An async connection belongs to its entering task. Each endpoint alternates calls under one owner. Parallelize across independently owned connections.
+
+Each `send(bytes)` commits one DATA frame of at most 64 KiB. Repeat sends to stream a larger transfer. Each `recv()` returns one frame payload or `None` at clean EOF. The application tracks its transfer length or finish condition. Receive on the connection instead of a single stream to get the next `(stream_id, payload)`. If a different stream has the pending frame, the targeted receive raises `BackpressureError` with its `stream_id`. Consume that frame to resume. No queue accumulates frames for unattended streams.
+
+Socket writes settle only after the kernel accepts the entire committed frame. A send error or cancellation after commitment closes the connection and explicitly fails the native egress obligation. Cancellation at the pre-commit checkpoint leaves the sequence available. Cancellation while waiting in receive closes the connection because socket progress can race with task cancellation. Truncated EOF and socket errors raise `TransportError`. Native sequencing errors remain `SequenceError`. Context managers release the socket and native state.
+
+On the Linux x86_64 qualification host, a capacity-one endpoint used **131,824 bytes** of C-side storage, including session, registry and both frame workspaces. Python retains at most a 16 KiB socket chunk and a single 65,560-byte outbound copy. The receive method returns one Python-owned payload of at most 64 KiB. Allocation overhead, socket buffers and payloads retained by the application add to process memory. The extension handles all framing, sequencing, admission and settlement through ABI 1.0.0.
+
+Both CPython 3.15.0 runtimes passed the networking suite on Linux. The GIL stayed disabled on the free-threaded runtime. Native macOS networking remains unverified. See the [benchmark results and methodology](performance.md#pass-20-python-loopback).

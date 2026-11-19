@@ -26,4 +26,5 @@ sdist.include = [
     "/python/native/*.c",
     "/python/src/zicomm/*.py",
     "/python/tests/*.py",
+    "/python/benchmarks/*.py",
 ]
