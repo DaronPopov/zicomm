@@ -1,16 +1,27 @@
 # Module boundaries
 
-The package root exposes these eight modules. The responsibilities below describe intended ownership.
+| Module | Pass 02 declarations | Intended ownership and deferred design |
+| --- | --- | --- |
+| `abi` | `Version`, `Status`, `Handle` | Foreign-function boundary. Version and status values, ownership, and entry points are deferred. |
+| `protocol` | `Version` | Agent message semantics and logical protocol version identifiers. Version assignments, message kinds, and message representation are deferred. |
+| `codec` | — | Binary serialization and deserialization. Encoder and decoder contracts depend on the binary specification. |
+| `frame` | — | Message framing and incremental parsing. Frame and header types depend on the framing specification. |
+| `session` | `Session` | Communication session lifecycle. Configuration, states, and operations are deferred. |
+| `security` | — | Authentication and cryptographic session protection. Key, nonce, and tag types depend on the security design. |
+| `stream` | `Stream` | Logical streams and multiplexing. Stream IDs, states, and operations are deferred. |
+| `transport` | — | Transport-independent I/O for existing reliable transports. Reader and writer signatures depend on the I/O contract. |
 
-| Module | Responsibility |
-| --- | --- |
-| `abi` | Stable foreign-function interface |
-| `protocol` | Agent message semantics and protocol versions |
-| `codec` | Binary serialization and deserialization |
-| `frame` | Message framing and incremental parsing |
-| `session` | Communication session lifecycle |
-| `security` | Authentication and cryptographic session protection |
-| `stream` | Logical streams and multiplexing |
-| `transport` | Transport-independent I/O contracts |
+## API surfaces
 
-The ABI will depend inward on the protocol core. The session layer will coordinate protocol semantics, encoding, framing, security, and logical streams while using the transport contract for I/O. Codec and framing will remain independent of session lifecycle and concrete networking. Transport adapters will depend on the transport contract and their chosen networking implementation. The transport module itself will remain independent of specific networking implementations.
+- The **Zig public API** is the package root. It exposes `protocol.Version`, `session.Session`, and `stream.Stream`. Session and stream are opaque types with their operations and lifetimes still to be designed.
+- The **C ABI** is a future foreign-language surface designed around fixed representations and opaque handles. Its foundational declarations live in `abi`. See [ABI](abi.md).
+- **Internal module contracts** are shared by the modules that need them. Internal modules stay outside the package root. Implementation details stay private to their defining Zig files.
+- **Wire-protocol types** will describe byte-level representations. `protocol.Version` is a distinct logical Zig type with a `u32` backing type. Wire width, encoding, and assigned values remain open.
+
+## Dependency direction
+
+The ABI will depend inward on the protocol core. The session layer will coordinate protocol semantics, encoding, framing, security, and logical streams while using the transport contract for I/O. Codec and framing will remain independent of session lifecycle and concrete networking. Transport adapters will depend on the transport contract and their chosen networking implementation. The transport module itself will remain independent of specific networking implementations. The leaf modules currently have zero imports.
+
+## Naming
+
+Use Zig casing and let the namespace supply context. Use short descriptive type names such as `session.Config`, `protocol.Msg`, and `frame.Frame`. Prefer familiar field names like `len`, `buf`, and `id`, and keep complete terms where they read clearly, such as `version`, `flags`, `limit`, `state`, and `nonce`.
