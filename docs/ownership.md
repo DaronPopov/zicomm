@@ -69,3 +69,7 @@ The owner captures a local handle by value and keeps the session live throughout
 ## Transport buffers
 
 The host owns the adapter lifecycle and runs callbacks synchronously under one owner. Callback slices are temporary borrows. The reference adapter copies accepted prefixes into its caller-backed bounded rings. The read cursor retains bytes until ingress reports consumption. The write cursor borrows the committed egress view until complete handoff or explicit failure. Drop cursor borrows before authorizing egress settlement or retirement. Transport close does not authorize either. See [Transport adapter contract](architecture.md#transport-adapter-contract).
+
+## Native connection ownership
+
+Successful adoption transfers the descriptor to the selected engine. The owner releases an unbound connection through engine deinit or a bound connection through adapter close. TLS retains only its private staging buffers across OpenSSL retries. The host drives pending ciphertext and settles or fails protocol obligations separately. See [Native transports](native-transports.md).

@@ -6,7 +6,7 @@ Application → ABI → Protocol Core → Transport Contract → Existing Transp
 
 The application supplies agent or application logic. The ABI will provide a stable entry point for foreign-language callers. The protocol core will own message semantics, binary encoding, framing, session lifecycle, authentication, encryption, and logical stream multiplexing.
 
-The transport contract describes the byte I/O needed by the host. Future production adapters will connect that contract to existing reliable transports. The underlying networking mechanisms will own connectivity and delivery, while Zicomm will own the meaning and protection of the messages carried over them.
+The transport contract describes the byte I/O needed by the host. Optional Linux TCP, Unix IPC, and TLS integrations connect that contract to native byte streams. The underlying networking mechanisms will own connectivity and delivery, while Zicomm will own the meaning and protection of the messages carried over them.
 
 ## Foundational types
 
@@ -23,7 +23,7 @@ The host controls physical execution and transport I/O. Application, session, st
 
 ## Binary frames
 
-The protocol defines wire kinds and the supported version. Framing owns the canonical header and length checks. The codec writes into admitted caller storage and returns validated views of complete frames. Encoding never commits a message. The stream owner retains authority over sequence and commit. The frame receiver assembles arbitrary chunks in bounded caller storage and exposes one validated frame at a time. Its owner explicitly settles the borrowed payload before storage can be reused. Frames are neither encrypted nor authenticated. Security, application execution, and production transport adapters remain future layers. See [Wire format](wire-format.md).
+The protocol defines wire kinds and the supported version. Framing owns the canonical header and length checks. The codec writes into admitted caller storage and returns validated views of complete frames. Encoding never commits a message. The stream owner retains authority over sequence and commit. The frame receiver assembles arbitrary chunks in bounded caller storage and exposes one validated frame at a time. Its owner explicitly settles the borrowed payload before storage can be reused. Frames are neither encrypted nor authenticated. Application execution and application-level security remain future layers. See [Wire format](wire-format.md).
 
 ## Stream authority
 
@@ -111,7 +111,7 @@ The host owns both cursors. `WriteCursor.step` sends the remaining suffix, advan
 
 ### Candidate transport compatibility
 
-These are mappings a future adapter could support. The implemented adapter is the in-memory qualification reference.
+These are compatibility mappings. See the current implementation and platform status. [Native transports](native-transports.md)
 
 | Underlying protocol | Candidate mapping | Directional shutdown and security |
 | --- | --- | --- |

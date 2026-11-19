@@ -24,6 +24,29 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const native = b.option(bool, "native", "Enable Linux TCP and Unix stream sockets") orelse false;
+    const tls = b.option(bool, "tls", "Enable Linux TLS using system OpenSSL 3.5") orelse false;
+    if ((native or tls) and target.result.os.tag != .linux)
+        @panic("native TCP/IPC and TLS adapters are currently supported only on Linux");
+    const native_module = if (native) b.addModule("zicomm_native", .{
+        .root_source_file = b.path("src/transport/native/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "zicomm", .module = zicomm }},
+    }) else null;
+    const tls_module = if (tls) b.addModule("zicomm_tls", .{
+        .root_source_file = b.path("src/transport/tls/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "zicomm", .module = zicomm }},
+    }) else null;
+    if (tls_module) |module| {
+        module.linkSystemLibrary("ssl", .{ .use_pkg_config = .force, .preferred_link_mode = .dynamic });
+        module.linkSystemLibrary("crypto", .{ .use_pkg_config = .force, .preferred_link_mode = .dynamic });
+    }
+
     const test_module = b.createModule(.{
         .root_source_file = b.path("tests/root.zig"),
         .target = target,
@@ -48,6 +71,62 @@ pub fn build(b: *std.Build) void {
     b.default_step.dependOn(&run_tests.step);
     const test_step = b.step("test", "Run the baseline qualification suite");
     test_step.dependOn(&run_tests.step);
+
+    const engines_bench = b.step("native-bench", "Measure selected native transports on loopback");
+    const engines_step = b.step("native-test", "Run selected native transport qualification");
+    if (!native and !tls) {
+        const missing = b.addFail("select -Dnative=true and/or -Dtls=true to qualify Linux transports");
+        engines_bench.dependOn(&missing.step);
+        engines_step.dependOn(&missing.step);
+    }
+    const engine_tests = [_]struct { module: ?*std.Build.Module, name: []const u8 }{
+        .{ .module = native_module, .name = "native" },
+        .{ .module = tls_module, .name = "tls" },
+    };
+    for (engine_tests) |engine| {
+        const module = engine.module orelse continue;
+        const root = b.createModule(.{
+            .root_source_file = b.path(b.fmt("tests/native/{s}.zig", .{engine.name})),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "zicomm", .module = zicomm },
+                .{ .name = "engine", .module = module },
+            },
+        });
+        if (module == tls_module) {
+            const certs = b.addSystemCommand(&.{"sh"});
+            certs.has_side_effects = true;
+            certs.addFileArg(b.path("tests/native/certs.sh"));
+            const options = b.addOptions();
+            options.addOptionPath("cert_dir", certs.addOutputDirectoryArg("zicomm-tls-test-certs"));
+            root.addOptions("tls_fixtures", options);
+        }
+        const bench = b.addExecutable(.{
+            .name = b.fmt("zicomm-{s}-bench", .{engine.name}),
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("tests/native/{s}_bench.zig", .{engine.name})),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+                .imports = &.{
+                    .{ .name = "zicomm", .module = zicomm },
+                    .{ .name = "engine", .module = module },
+                },
+            }),
+        });
+        if (root.import_table.get("tls_fixtures")) |fixtures_module|
+            bench.root_module.addImport("tls_fixtures", fixtures_module);
+        engines_bench.dependOn(&b.addRunArtifact(bench).step);
+
+        const tests = b.addTest(.{ .name = engine.name, .root_module = root });
+        const run = b.addRunArtifact(tests);
+        engines_step.dependOn(&run.step);
+        b.default_step.dependOn(&run.step);
+        test_step.dependOn(&run.step);
+        b.step(b.fmt("{s}-test-build", .{engine.name}), "Compile native transport tests").dependOn(&tests.step);
+    }
 
     const qualification = b.addExecutable(.{
         .name = "zicomm-qualify",

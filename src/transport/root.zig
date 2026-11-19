@@ -11,3 +11,7 @@ pub const ShutdownResult = adapter.ShutdownResult;
 pub const ReadCursor = cursor.ReadCursor;
 pub const WriteCursor = cursor.WriteCursor;
 pub const memory = @import("memory.zig");
+
+/// Snapshot of the configured connection's transport-level verification.
+/// Host policy still decides whether plaintext is eligible for ingress.
+pub const PeerSecurity = enum { unverified, handshaking, authenticated_integrity, failed };

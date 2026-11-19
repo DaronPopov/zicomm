@@ -211,3 +211,19 @@ The extended stress sweep used the backpressure fixture, with 150,000 verified e
 | 8 | 1,200,000 | 26.06 |
 
 All 33 prior serial workloads and the three prior stress sweeps also completed. These are in-memory copy and protocol measurements. Production networking, kernel and library buffering, acknowledgments, and security are outside the measurement.
+
+## Pass 14 native transport qualification
+
+Linux x86_64, Intel Core i7-11700, Zig 0.16.0 ReleaseFast. TLS uses mutual certificate verification and system OpenSSL 3.5.5 (Ubuntu build `3.5.5-1ubuntu3.7`). Results below are medians of five samples. Small runs repeat 4,096 verified transfers. Maximum-frame runs repeat 128 verified transfers. Setup timing covers listener/connect/accept and adoption, plus certificate loading and handshake for TLS. Established transfer timing excludes setup and alternates host I/O between endpoints.
+
+Raw tests carry 64 bytes through the adapter and verify the bytes. They include adapter and scheduling overhead. They do not isolate kernel or library internals. Frame tests add egress, ingress, ordering, settlement, and payload verification over two registered streams. Fragmented tests cap each host read at 17 bytes. Pressure tests request a 4 KiB send buffer and delay application reads until the first blocked write or completion. Linux applies its own socket buffer accounting. TCP receive-window settings in the fixture also affect the measurements. These are specific localhost workloads rather than wide-area network or pipelined throughput estimates.
+
+| Engine | Setup µs | Raw 64 B transfers/s | Complete 64 B frames/s | Fragmented 64 B frames/s | Max payload MiB/s | Pressure payload MiB/s | Blocked writes across pressure samples |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TCP loopback | 20.3 | 314,745 | 306,838 | 223,864 | 982.01 | 718.51 | 640 |
+| Unix stream socket | 12.9 | 1,772,440 | 1,626,652 | 626,429 | 5,531.88 | 3,313.76 | 640 |
+| TLS 1.3 mTLS over loopback TCP | 1,598.5 | 66,878 | 66,883 | 56,811 | 644.00 | 474.75 | 4,475 |
+
+Complete small frame batch averages were 3.26 µs for TCP, 0.61 µs for Unix sockets, and 14.95 µs for TLS. The executable prints min and max sample duration, checksum, and observed write stalls. The 64 KiB payload figures exclude the Zicomm header and TLS overhead. Separate process-level observation with `/usr/bin/time` reported 0.04 s user, 0.37 s system, and 2,476 KiB peak RSS for the combined TCP/IPC benchmark. The TLS benchmark reported 0.23 s user, 0.35 s system, and 10,404 KiB peak RSS. These are process totals and include setup, warmup, test buffers, and runtime state. They do not isolate per-connection memory.
+
+Both default build entry points passed 81/81 in Debug and ReleaseFast. Both entry points with native sockets and TLS selected passed 95/95 in each mode. The 14 native tests include security negatives, recovery of the correct failure distinction, and independent joined workers. All 41 prior serial workloads and the pipeline, ingress, egress, and reference transport stress sweeps passed. Windows x86_64 core tests and harness cross-compiled in ReleaseFast. Native Windows execution and native Windows engines have no qualification in this pass. See [Native transports](native-transports.md).
