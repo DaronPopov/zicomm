@@ -1,6 +1,6 @@
 # Zicomm
 
-Zicomm is a Zig project for a planned transport-agnostic, binary, encrypted communication protocol for AI agents and other applications. The Zig library encodes and decodes complete binary frames and assembles frames incrementally in caller-provided storage. It also enforces independent send and receive ordering for each logical stream. Frames are neither encrypted nor authenticated.
+Zicomm is a Zig project for a planned transport-agnostic, binary, encrypted communication protocol for AI agents and other applications. The Zig library encodes and decodes complete binary frames and assembles frames incrementally in caller-provided storage. It also enforces independent send and receive ordering for each logical stream and manages stream lifetimes in a bounded session registry. Frames are neither encrypted nor authenticated.
 
 ## Build
 
@@ -11,10 +11,11 @@ zig build
 zig build test
 ```
 
-Both commands compile and execute the same baseline suite using one test artifact and configuration. The suite covers module imports, public type contracts, exact wire vectors, round trips, receive chunk boundaries, settlement, stream ordering and lifecycle, bounds, and malformed inputs.
+Both commands compile and execute the same baseline suite using one test artifact and configuration. The suite covers module imports, public type contracts, exact wire vectors, round trips, receive chunk boundaries, settlement, stream ordering, session lifecycle and handle reuse, bounds, and malformed inputs.
 
 ## Design
 
+- [Session lifecycle](docs/session-lifecycle.md)
 - [Stream lifecycle](docs/stream-lifecycle.md)
 - [Wire format](docs/wire-format.md)
 - [Architecture](docs/architecture.md)

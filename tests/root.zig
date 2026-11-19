@@ -71,4 +71,5 @@ comptime {
     _ = @import("wire.zig");
     _ = @import("receive.zig");
     _ = @import("stream.zig");
+    _ = @import("session.zig");
 }

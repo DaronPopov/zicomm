@@ -37,3 +37,7 @@ Successful commit establishes the canonical outbound position permanently. A lat
 Other lifecycle operations return `InvalidTransition` without changing state. Commit and admission in Closing, Closed, and Failed return `Closing`, `Closed`, and `Failed` respectively. Rejection on lifecycle takes priority over ID and sequence checks.
 
 `finish_close()` is the owner's explicit confirmation that all previously committed or admitted uses have settled. The stream holds no work handles and cannot verify settlement independently. Failure fences new work but grants no authority to reclaim outstanding resources. Transport delivery, application completion, cancellation acknowledgments, peer close, recovery, and retransmission remain deferred.
+
+## Registered streams
+
+The session registry owns registered stream backing storage and resolves local handles for each operation. It delegates sequence and stream lifecycle transitions to this authority. The host confirms settlement before the session retires a terminal stream. See [Session lifecycle](session-lifecycle.md).

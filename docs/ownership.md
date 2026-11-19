@@ -26,7 +26,7 @@ The conceptual resource lifetime is reserved → live under one owner → closin
 
 ## Identities and closure
 
-A future local handle could identify an owner scope, slot, and generation. Resolution would require a matching live admission and valid authority. Reusing a slot under a fresh generation makes old references fail before they can reach the new resource. An admitted use must retain its lifetime or be checked at the access boundary so a successful lookup alone cannot race reclamation. Remote stream IDs identify protocol streams within a session and must be resolved through the session's local authority. The wire identity carries no local access authority.
+A session handle identifies the session scope and lifetime, slot, and generation. Resolution requires a matching live admission and valid authority. Reusing a slot under a fresh generation makes old references fail before they can reach the new resource. An admitted use must retain its lifetime or be checked at the access boundary so a successful lookup alone cannot race reclamation. Remote stream IDs identify protocol streams within a session and must be resolved through the session's local authority. The wire identity carries no local access authority.
 
 The stream owner closes stream admission and settles its pending work. The session owner fences new session and stream admissions and coordinates closure with stream, codec, security, and transport owners. Each owner confirms settlement of its own outstanding uses. Already committed sends retain their sequence position even if they fail during shutdown. Exact close, drain, cancellation, and peer notification semantics remain open.
 
@@ -49,3 +49,7 @@ One owner operates each `frame.Receiver` and grants it exclusive access to calle
 ## Stream authority
 
 The host gives each stream authority exclusive, stable backing storage. Commit and ordered admission change only stream metadata. The receiver and downstream consumers keep their own payload lifetimes. Closing fences new work. The owner confirms settlement of previously committed or admitted work before closing, and failure leaves outstanding resource settlement with the respective owners. See [Stream lifecycle](stream-lifecycle.md).
+
+## Registry ownership
+
+The session owner exclusively controls slot admission and retirement. Registry operations scope stream access to a single call and return values rather than storage references. Stream backing storage remains bound until a terminal stream has settled and the session owner retires it. Session failure preserves live handles for inspection and explicit drain. See [Session lifecycle](session-lifecycle.md).

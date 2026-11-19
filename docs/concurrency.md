@@ -50,3 +50,7 @@ Independent streams and independent workspaces can progress concurrently. Coordi
 ## Directional sequence state
 
 Each stream authority assigns outbound positions and verifies inbound positions independently. Both directions start at zero and advance by one on success. Inspecting an eligible sequence does not reserve it. Sequence mismatches on the receiving stream fail the authority, and sequence exhaustion never wraps. The host serializes calls for each authority. See [Stream lifecycle](stream-lifecycle.md).
+
+## Registry access
+
+Registry operations run under the session owner. Each delegated operation checks its handle before reaching the stream. A stream-local sequence violation changes only that stream. Session close and failure fence new sequencing calls while permitting explicit cleanup. The registry establishes no cross-stream message order. See [Session lifecycle](session-lifecycle.md).
