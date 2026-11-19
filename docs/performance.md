@@ -156,3 +156,30 @@ The separate ingress stress sweep used the interleaved backpressure fixture with
 | 8 | 1,200,000 | 108.15 |
 
 The existing 21 serial workloads and default independent pipeline sweep also completed. These measurements describe trusted in-memory input and caller-owned fixtures. Transport I/O, security, application execution, and shared-session concurrency are outside the measurement.
+
+## Pass 12 egress qualification
+
+ReleaseFast on Linux x86_64, Intel Core i7-11700, Zig 0.16.0. Each row used five samples after warmup. The phase rows time batches of 64 distinct egress buffers under one session, with the other phases and full decoded-byte verification outside that phase's timing. Preparation timing includes construction of the small test payload. Phase medians are independent measurements. Their throughput columns express equivalent frame volume and do not measure actual copying during commit or settlement.
+
+Complete production uses one reusable egress buffer, checks the result, and settles each handoff. The interleaved and round-trip rows target four streams among 24 registered IDs. Round trips use separate sender and receiver sessions, feed 17-byte chunks, verify the accepted payload, and settle both sides. Session setup and teardown are outside the serial timed region.
+
+| Workload | Payload B | Capacity / occupancy | Frames/sample | Million frames/s | Payload MiB/s | Encoded MiB/s | Batch ns/frame |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Prepare | 64 | 32 / 1 | 32,768 | 318.79 | 19,457 | 26,754 | 3.1 |
+| Commit | 64 | 32 / 1 | 32,768 | 88.90 | 5,426 | 7,461 | 11.2 |
+| Settle | 64 | 32 / 1 | 32,768 | 1280.35 | 78,146 | 107,451 | 0.8 |
+| Complete | 64 | 32 / 1 | 32,768 | 72.80 | 4,443 | 6,110 | 13.7 |
+| Maximum payload | 65,536 | 32 / 1 | 8,192 | 1.11 | 69,366 | 69,391 | 901.0 |
+| Interleaved | 64 | 32 / 24 | 32,768 | 72.70 | 4,437 | 6,101 | 13.8 |
+| Round trip | 64 | 32 / 24 | 16,384 | 9.73 | 594 | 816 | 102.8 |
+
+Concurrent egress stress used the round-trip fixture with 150,000 frames per worker and five samples. It included worker setup and teardown. Each worker independently owned both endpoints. All operation counts, payload bytes, and checksums matched the seeded reference.
+
+| Workers | Verified frames/sample | Median million round trips/s |
+| ---: | ---: | ---: |
+| 1 | 150,000 | 12.85 |
+| 2 | 300,000 | 24.82 |
+| 4 | 600,000 | 47.54 |
+| 8 | 1,200,000 | 66.59 |
+
+All 26 prior serial workloads and both prior pipeline and ingress stress sweeps completed. These results measure hot in-memory workloads and fixture overhead. Transport I/O, acknowledgment, security, and shared-authority concurrency remain outside the measurement.

@@ -37,7 +37,7 @@ zig build stress -Doptimize=ReleaseFast -- --work startup --ready --json
 zig build stress -Doptimize=ReleaseFast -- --work wire --payload 65536 --cycles 12000 --json
 ```
 
-Stress accepts `--work pipeline|startup|integer|memory|wire|ingress`. The default pipeline is the full independent correctness workload. Startup dispatches one no-work completion per worker. Integer updates one local accumulator and memory updates a 64 KiB private array. Wire encodes, decodes, assembles, verifies, and settles one frame per iteration, with payloads from 1 through 65,536 bytes. Use `--ready` to wait for explicit worker readiness before releasing the common event. Readiness is an experimental control. The host waits for readiness only after successful creation of all requested workers, so the partial-spawn cleanup path releases and joins the started prefix without waiting for missing workers.
+Stress accepts `--work pipeline|startup|integer|memory|wire|ingress|egress`. The default pipeline is the full independent correctness workload. Startup dispatches one no-work completion per worker. Integer updates one local accumulator and memory updates a 64 KiB private array. Wire encodes, decodes, assembles, verifies, and settles one frame per iteration, with payloads from 1 through 65,536 bytes. Use `--ready` to wait for explicit worker readiness before releasing the common event. Readiness is an experimental control. The host waits for readiness only after successful creation of all requested workers, so the partial-spawn cleanup path releases and joins the started prefix without waiting for missing workers.
 
 ## Ingress qualification
 
@@ -48,4 +48,13 @@ The serial suite includes complete, 17-byte fragmented, bytewise, coalesced inte
 ```sh
 zig build bench -Doptimize=ReleaseFast -- --json
 zig build stress -Doptimize=ReleaseFast -- --work ingress --json
+```
+
+## Egress qualification
+
+Correctness tests cover preparation atomicity, stream and session lifecycle errors, committed-view stability, partial writes, seeded schedules, and round trips through separate sending and receiving sessions. The serial benchmark measures isolated phases, complete production, and fragmented in-memory round trips. Egress stress uses a distinct sender and receiver per worker and checks sequence, payload, and checksum.
+
+```sh
+zig build bench -Doptimize=ReleaseFast -- --json
+zig build stress -Doptimize=ReleaseFast -- --work egress --extended --json
 ```

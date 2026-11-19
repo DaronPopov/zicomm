@@ -54,8 +54,13 @@ pub fn encode_header(out: []u8, header: Header) HeaderError!void {
     out[6] = @intFromEnum(header.kind);
     out[7] = header.flags;
     std.mem.writeInt(u32, out[8..12], header.stream_id, .big);
-    std.mem.writeInt(u64, out[12..20], header.sequence, .big);
+    write_sequence(out[0..header_len], header.sequence);
     std.mem.writeInt(u32, out[20..24], header.len, .big);
+}
+
+/// Replace the sequence in a previously encoded header.
+pub fn write_sequence(header: *[header_len]u8, sequence: u64) void {
+    std.mem.writeInt(u64, header[12..20], sequence, .big);
 }
 
 pub fn decode_header(buf: []const u8) HeaderError!Header {

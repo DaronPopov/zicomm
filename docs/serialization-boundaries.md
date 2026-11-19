@@ -37,3 +37,7 @@ Allocation strategy, copies versus sharing, lifetime tracking, buffer layouts, f
 ## Pending and accepted frame views
 
 Ingress reuses the receiver's validated header and payload workspace. It records one pending frame and a generation-checked local handle. Inspection returns only header metadata. Acceptance passes the captured handle and header to the session, then immediately returns the frame view when ordered admission succeeds. No payload copy occurs at acceptance. The host retains the unconsumed input suffix and any accepted payload remains stable through settlement. This pipeline starts on the trusted side of the security boundary. See [Trusted-input ingress](architecture.md#trusted-input-ingress).
+
+## Prepared and committed outbound bytes
+
+Egress reuses the codec to validate and encode a private frame with a placeholder sequence. All fallible encoding precedes stream commit. A successful commit patches the existing sequence field in place and returns a read-only view without a second payload copy. The output buffer stays frozen through host partial writes. Complete handoff releases the view; abandonment explicitly fails the sending session while preserving the consumed sequence. See [Ordered outbound egress](architecture.md#ordered-outbound-egress).

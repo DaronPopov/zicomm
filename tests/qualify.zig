@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const z = @import("zicomm");
 const bench = @import("bench/root.zig");
+const egress = @import("harness/egress.zig");
 const ingress = @import("harness/ingress.zig");
 const independent = @import("stress/independent.zig");
 const controls = @import("stress/controls.zig");
@@ -124,6 +125,7 @@ fn stress(io: std.Io, workers: usize, cycles: u32, count: usize, config: runner.
     const payload_len = switch (config.work) {
         .pipeline => independent.payload_len,
         .ingress => ingress.payload_len,
+        .egress => egress.small_payload,
         .wire => config.payload_len,
         else => 0,
     };
@@ -134,14 +136,28 @@ fn stress(io: std.Io, workers: usize, cycles: u32, count: usize, config: runner.
         .capacity = switch (config.work) {
             .pipeline => independent.capacity,
             .ingress => ingress.capacity,
+            .egress => egress.capacity,
             else => 0,
         },
-        .occupancy = if (config.work == .ingress) ingress.occupancy else 0,
-        .chunk_bytes = if (config.work == .ingress) (ingress.Config{}).chunk else 0,
-        .framed_bytes_per_op = if (config.work == .ingress) ingress.frame_len else 0,
+        .occupancy = switch (config.work) {
+            .ingress => ingress.occupancy,
+            .egress => egress.occupancy,
+            else => 0,
+        },
+        .chunk_bytes = switch (config.work) {
+            .ingress => (ingress.Config{}).chunk,
+            .egress => egress.round_trip_chunk,
+            else => 0,
+        },
+        .framed_bytes_per_op = switch (config.work) {
+            .ingress => ingress.frame_len,
+            .egress => z.frame.header_len + egress.small_payload,
+            else => 0,
+        },
         .working_set_bytes_per_worker = switch (config.work) {
             .pipeline => @sizeOf(independent.Fixture),
             .ingress => ingress.batch_len * ingress.frame_len + ingress.payload_len + ingress.capacity * @sizeOf(z.session.Slot),
+            .egress => z.frame.header_len + 3 * egress.small_payload + 2 * egress.capacity * @sizeOf(z.session.Slot),
             .wire => 3 * payload_len + z.frame.header_len,
             .memory => controls.memory_bytes,
             else => 0,

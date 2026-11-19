@@ -64,3 +64,7 @@ The qualification harness can wait for each worker to report readiness before op
 ## Ingress acceptance
 
 One owner serializes ingress and its session operations. While a consumer is unavailable, the complete frame stays pending and all stream sequences stay unchanged. The host reserves consumer capacity before accepting. No fallible callback follows the stream commit. The accepted view remains available until the owner settles it. Pending or accepted storage applies backpressure to the ordered byte source, including bytes for other streams in the same chunk. Independent ingress instances can progress concurrently under separate owners. See [Trusted-input ingress](architecture.md#trusted-input-ingress).
+
+## Egress ordering
+
+The host serializes calls to each egress coordinator and its session authority. Preparation may happen in separate admitted buffers, while successful session commit alone orders frames on their stream. Each stream keeps its own send position. With multiple committed frames, the host preserves per-stream emission order and complete frame boundaries on an ordered byte stream. A partial write retains the original view and offset until handoff or explicit failure. See [Ordered outbound egress](architecture.md#ordered-outbound-egress).
