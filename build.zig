@@ -120,6 +120,9 @@ pub fn build(b: *std.Build) void {
             install.dependOn(step);
             b.getInstallStep().dependOn(step);
         }
+        const install_static_only = b.step("native-static", "Install the static C ABI library and header");
+        install_static_only.dependOn(&install_static.step);
+        install_static_only.dependOn(&install_header.step);
         const qualify_abi = b.addSystemCommand(&.{"sh"});
         qualify_abi.addFileArg(b.path("tests/abi/qualify.sh"));
         qualify_abi.addArg(b.install_prefix);

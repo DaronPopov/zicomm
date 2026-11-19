@@ -2,26 +2,50 @@
 
 The extension targets CPython 3.15 and Zicomm C ABI 1.0.0. One `abi3t` binary supports both 3.15 builds. It compiles under `Py_TARGET_ABI3T=0x030f0000` with opaque Python objects, uses Python's ABI check through the module slot, and declares `Py_MOD_GIL_NOT_USED`. On Linux, qualification checked all imported Python symbols against the CPython 3.15.0 Stable ABI manifest. Isolated subprocesses verified that the GIL stayed disabled on free-threaded CPython and enabled on conventional CPython. [CPython Stable ABI](https://docs.python.org/3.15/c-api/stable.html) · [Free-threaded extension guidance](https://docs.python.org/3.15/howto/free-threading-extensions.html) · [CPython 3.15.0 symbol manifest](https://github.com/python/cpython/blob/v3.15.0/Misc/stable_abi.toml)
 
-## Local build and tests
+## Install with uv
 
-Use Zig 0.16.0, a POSIX C11 compiler and CPython 3.15 development headers. On macOS, use a native SDK and matching CPython and Zig targets. The developer script links the installed PIC static archive and includes the public Zicomm header. It builds into a directory you choose.
+Run the source commands from the repository root, which is the Python project directory. Install Zig **0.16.0** on PATH and a native POSIX C11 toolchain first. uv uses an isolated PEP 517 build with scikit-build-core 1.1.2 and CMake 4.4.5. CMake invokes Zig's static core build automatically.
+
+```sh
+uv venv --python 3.15t
+uv pip install .
+# Alternatively, let uv manage the project environment.
+uv sync --python 3.15t
+
+# Build an sdist and a wheel in dist/.
+uv build --python 3.15t
+```
+
+Use `3.15` instead of `3.15t` for the conventional interpreter. A wheel install needs an appropriate CPython runtime and native platform, with no Zig, compiler, or separately installed Zicomm library.
+
+| Build interpreter | Wheel ABI tag | Conventional CPython 3.15 | Free-threaded CPython 3.15 |
+| --- | --- | --- | --- |
+| Free-threaded | `cp315-abi3.abi3t` | Yes | Yes |
+| Conventional | `cp315-abi3` | Yes | No |
+
+Both builds use the same opaque-object API and `_native.abi3t.so` suffix. The backend assigns the wheel tags. Use a recent uv release with PEP 803 support. The Linux x86_64 wheels were tested with uv 0.13.1. They retain the `linux_x86_64` platform tag and were audited with auditwheel. The arm64 macOS source configuration requires a matching native SDK and interpreter. Native macOS wheels remain unverified. [PEP 803 wheel tags](https://peps.python.org/pep-0803/#the-abi3t-wheel-and-filename-tags) · [scikit-build-core stable ABI configuration](https://scikit-build.org/SIMPLE-Py/stable-abi/)
+
+For qualification, build a separate developer wheel with the private ABI lifecycle hook. Keep it out of the distribution directory.
 
 ```sh
 work=$(mktemp -d)
-zig build native-library -Doptimize=ReleaseFast --prefix "$work/abi"
-python3.15t python/build_native.py "$work/abi" "$work/python" --test-hooks
+uv build --wheel --python 3.15t --out-dir "$work" \
+  --config-setting=cmake.define.ZICOMM_TEST_HOOKS=ON
 
-for py in python3.15t python3.15; do
-    "$py" -I -B -X dev -c '
+for version in 3.15t 3.15; do
+    uv venv --python "$version" "$work/env-$version"
+    uv pip install --python "$work/env-$version/bin/python" "$work"/*.whl
+    "$work/env-$version/bin/python" -I -B -X dev -c '
 import sys, unittest
-sys.path.insert(0, sys.argv[1])
-suite = unittest.defaultTestLoader.discover(sys.argv[2])
+suite = unittest.defaultTestLoader.discover(sys.argv[1])
 raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
-' "$work/python" "$PWD/python/tests"
+' "$PWD/python/tests"
 done
 ```
 
-Omit `--test-hooks` for ordinary use. The developer-only hook drives the real ABI through commit, partial feed, pending admission, borrow and settlement, including explicit committed-frame failure. Python output storage is reserved before commitment.
+The developer-only hook drives the real ABI through commit, partial feed, pending admission, borrow and settlement, including explicit committed-frame failure. Python output storage is reserved before commitment.
+
+If a source build cannot find Zig, check `zig version` and PATH in the shell running uv. Use `--python 3.15t` and rebuild the wheel if a conventional-only tag is rejected by free-threaded CPython. If native loading fails, verify the wheel's architecture and operating system against the target runtime.
 
 ## Public API
 

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["scikit-build-core==1.1.2"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "zicomm"
+version = "0.0.1"
+description = "Native Zicomm framing and session ownership"
+readme = "README.md"
+requires-python = ">=3.15"
+
+[tool.scikit-build]
+cmake.source-dir = "python"
+cmake.version = "==4.4.5"
+wheel.packages = ["python/src/zicomm"]
+wheel.py-api = "cp315.cp315t"
+sdist.exclude = ["/**"]
+sdist.include = [
+    "/pyproject.toml",
+    "/README.md",
+    "/build.zig",
+    "/build.zig.zon",
+    "/include/zicomm/zicomm.h",
+    "/src/**",
+    "/python/CMakeLists.txt",
+    "/python/native/*.c",
+    "/python/src/zicomm/*.py",
+    "/python/tests/*.py",
+]
