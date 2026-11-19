@@ -23,3 +23,12 @@ Both commands compile and execute the same baseline suite using one test artifac
 - [Foundational types](docs/types.md)
 - [ABI](docs/abi.md)
 - [Roadmap](docs/roadmap.md)
+
+## Performance and stress
+
+```sh
+zig build bench -Doptimize=ReleaseFast
+zig build stress -Doptimize=ReleaseFast
+```
+
+Optional qualification runs separately from the correctness suite. The benchmark is serial. Stress runs independent fixtures on up to eight joined workers. See the [harness commands](docs/test-harness.md) and [performance methodology](docs/performance.md).

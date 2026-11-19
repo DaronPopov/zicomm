@@ -72,4 +72,7 @@ comptime {
     _ = @import("receive.zig");
     _ = @import("stream.zig");
     _ = @import("session.zig");
+    _ = @import("harness/metrics.zig");
+    _ = @import("harness/runner.zig");
+    _ = @import("bench/root.zig");
 }

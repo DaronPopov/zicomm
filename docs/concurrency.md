@@ -54,3 +54,7 @@ Each stream authority assigns outbound positions and verifies inbound positions 
 ## Registry access
 
 Registry operations run under the session owner. Each delegated operation checks its handle before reaching the stream. A stream-local sequence violation changes only that stream. Session close and failure fence new sequencing calls while permitting explicit cleanup. The registry establishes no cross-stream message order. See [Session lifecycle](session-lifecycle.md).
+
+## Qualification threads
+
+The optional stress harness gives each worker separate session, stream, receiver, and buffer storage. A standard-library event releases the workers, and the host joins them before reading their results. The exercise qualifies independent ownership under concurrent execution. See [Qualification harness](test-harness.md).

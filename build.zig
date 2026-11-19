@@ -47,4 +47,21 @@ pub fn build(b: *std.Build) void {
     b.default_step.dependOn(&run_tests.step);
     const test_step = b.step("test", "Run the baseline qualification suite");
     test_step.dependOn(&run_tests.step);
+
+    const qualification = b.addExecutable(.{
+        .name = "zicomm-qualify",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/qualify.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zicomm", .module = zicomm }},
+        }),
+    });
+    b.step("harness-build", "Compile the qualification executable").dependOn(&qualification.step);
+    for ([_][]const u8{ "bench", "stress" }) |mode| {
+        const run = b.addRunArtifact(qualification);
+        run.addArg(mode);
+        if (b.args) |args| run.addArgs(args);
+        b.step(mode, b.fmt("Run the {s} qualification mode", .{mode})).dependOn(&run.step);
+    }
 }
