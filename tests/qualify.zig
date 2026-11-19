@@ -1,10 +1,13 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const z = @import("zicomm");
 const bench = @import("bench/root.zig");
 const independent = @import("stress/independent.zig");
+const controls = @import("stress/controls.zig");
 const runner = @import("harness/runner.zig");
 const fixtures = @import("harness/fixtures.zig");
 const metrics = @import("harness/metrics.zig");
+const reporting = @import("harness/report.zig");
 
 pub fn main(init: std.process.Init) !void {
     var args = try init.minimal.args.iterateAllocator(init.arena.allocator());
@@ -13,41 +16,132 @@ pub fn main(init: std.process.Init) !void {
     const mode = args.next() orelse return error.MissingMode;
     const serial = std.mem.eql(u8, mode, "bench");
     if (!serial and !std.mem.eql(u8, mode, "stress")) return error.InvalidMode;
+
     var extended = false;
     var workers: ?usize = null;
     var cycles: ?u32 = null;
+    var count: usize = 5;
+    var json = false;
+    var config: runner.Config = .{};
+    var specified_payload = false;
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--extended")) {
             extended = true;
+        } else if (std.mem.eql(u8, arg, "--json")) {
+            json = true;
+        } else if (std.mem.eql(u8, arg, "--samples")) {
+            count = try std.fmt.parseInt(usize, args.next() orelse return error.MissingValue, 10);
         } else if (!serial and std.mem.eql(u8, arg, "--workers")) {
             workers = try std.fmt.parseInt(usize, args.next() orelse return error.MissingValue, 10);
         } else if (!serial and std.mem.eql(u8, arg, "--cycles")) {
             cycles = try std.fmt.parseInt(u32, args.next() orelse return error.MissingValue, 10);
+        } else if (!serial and std.mem.eql(u8, arg, "--work")) {
+            config.work = std.meta.stringToEnum(controls.Work, args.next() orelse return error.MissingValue) orelse
+                return error.InvalidWorkload;
+        } else if (!serial and std.mem.eql(u8, arg, "--payload")) {
+            config.payload_len = try std.fmt.parseInt(usize, args.next() orelse return error.MissingValue, 10);
+            specified_payload = true;
+        } else if (!serial and std.mem.eql(u8, arg, "--ready")) {
+            config.wait_ready = true;
         } else return error.InvalidArgument;
     }
-    if (workers) |count| if (count == 0 or count > runner.max_workers) return error.InvalidWorkerCount;
+    if (workers) |n| if (n == 0 or n > runner.max_workers) return error.InvalidWorkerCount;
+    if (count == 0 or count > metrics.max_samples or count % 2 == 0) return error.InvalidSampleCount;
+    if (specified_payload and config.work != .wire) return error.InvalidPayload;
     const chosen_cycles = cycles orelse if (extended) @as(u32, 150_000) else 15_000;
     if (chosen_cycles == 0 or chosen_cycles > runner.max_cycles) return error.InvalidCycles;
 
-    const resolution = try std.Io.Clock.awake.resolution(init.io);
-    std.debug.print("Zig {s} {s} {s}-{s} logical_cpus={d} seed=0x{x} clock=awake resolution_ns={d}\n", .{
-        builtin.zig_version_string,       @tagName(builtin.mode), @tagName(builtin.os.tag), @tagName(builtin.cpu.arch),
-        std.Thread.getCpuCount() catch 0, fixtures.seed,          resolution.nanoseconds,
+    var buffer: [8192]u8 = undefined;
+    var stdout = std.Io.File.stdout().writer(init.io, &buffer);
+    const output: reporting.Output = .{
+        .writer = &stdout.interface,
+        .json = json,
+        .logical_cpus = std.Thread.getCpuCount() catch 0,
+        .clock_resolution_ns = (try std.Io.Clock.awake.resolution(init.io)).nanoseconds,
+    };
+    if (!json) try output.writer.print("Zig {s} {s} {s}-{s} logical_cpus={d} seed=0x{x} clock=awake resolution_ns={d}\n", .{
+        builtin.zig_version_string, @tagName(builtin.mode), @tagName(builtin.os.tag),   @tagName(builtin.cpu.arch),
+        output.logical_cpus,        fixtures.seed,          output.clock_resolution_ns,
     });
-    if (serial) return bench.run(init.io, extended);
-    if (workers) |count| return stress(init.io, count, chosen_cycles);
-    for ([_]usize{ 1, 2, 4, 8 }) |count| try stress(init.io, count, chosen_cycles);
+    if (serial) {
+        try bench.run(init.io, extended, count, output);
+    } else if (workers) |n| {
+        _ = try stress(init.io, n, chosen_cycles, count, config, output, null);
+    } else {
+        var baseline: ?f64 = null;
+        for ([_]usize{ 1, 2, 4, 8 }) |n| {
+            const rate = try stress(init.io, n, chosen_cycles, count, config, output, baseline);
+            if (baseline == null) baseline = rate;
+        }
+    }
+    try output.writer.flush();
 }
 
-fn stress(io: std.Io, workers: usize, cycles: u32) !void {
-    var jobs: [runner.max_workers]runner.Job = undefined;
-    const selected = jobs[0..workers];
-    const timing = try runner.execute(io, selected, cycles, .{});
-    const result = try runner.aggregate(selected, cycles);
-    const elapsed = try metrics.elapsed(timing.began, timing.ended);
-    const rates = try metrics.Rates.calculate(result.counts, elapsed);
-    std.debug.print("stress workers={d} cycles/worker={d} payload_B={d} capacity/worker={d} ops={d} payload_bytes={d} elapsed_ns={d} ops/s={d:.0} payload_MiB/s={d:.1} checksum=0x{x}\n", .{
-        workers, cycles,          independent.payload_len, independent.capacity, result.counts.ops, result.counts.payload_bytes,
-        elapsed, rates.ops_per_s, rates.mib_per_s,         result.checksum,
-    });
+fn stress(io: std.Io, workers: usize, cycles: u32, count: usize, config: runner.Config, output: reporting.Output, baseline: ?f64) !f64 {
+    var packed_jobs: [runner.max_workers]runner.Job = undefined;
+    var pointers: [runner.max_workers]*runner.Job = undefined;
+    const jobs = pointers[0..workers];
+    for (jobs, 0..) |*job, i| job.* = &packed_jobs[i];
+    var samples: [metrics.max_samples]reporting.Sample = undefined;
+    var durations: [metrics.max_samples][runner.max_workers]u64 = undefined;
+    var rates: [metrics.max_samples][runner.max_workers]?f64 = undefined;
+    const warm = @max(1, cycles / 10);
+    _ = try runner.execute_jobs(io, jobs, warm, .{}, config);
+    _ = try runner.aggregate_jobs(jobs, warm, config);
+
+    var result: ?independent.Result = null;
+    for (samples[0..count], 0..) |*sample, i| {
+        const timing = try runner.execute_jobs(io, jobs, cycles, .{}, config);
+        const checked = try runner.aggregate_jobs(jobs, cycles, config);
+        if (result) |previous| if (!std.meta.eql(previous, checked)) return error.WorkerMismatch;
+        result = checked;
+        const clock = std.Io.Timestamp.fromNanoseconds;
+        var first_start = timing.ended.nanoseconds;
+        var last_start = timing.began.nanoseconds;
+        var first_end = first_start;
+        var last_end = last_start;
+        for (jobs, 0..) |job, j| {
+            first_start = @min(first_start, job.began.nanoseconds);
+            last_start = @max(last_start, job.began.nanoseconds);
+            first_end = @min(first_end, job.ended.nanoseconds);
+            last_end = @max(last_end, job.ended.nanoseconds);
+            const ns = try metrics.interval(job.began, job.ended);
+            durations[i][j] = ns;
+            rates[i][j] = if (ns == 0) null else (try metrics.Rates.calculate((try job.result).counts, ns)).ops_per_s;
+        }
+        sample.* = .{
+            .elapsed_ns = try metrics.elapsed(timing.began, timing.ended),
+            .spawn_ns = try metrics.interval(timing.spawning, timing.spawned),
+            .ready_wait_ns = try metrics.interval(timing.spawned, timing.began),
+            .start_spread_ns = try metrics.interval(clock(first_start), clock(last_start)),
+            .completion_spread_ns = try metrics.interval(clock(first_end), clock(last_end)),
+            .join_tail_ns = try metrics.interval(clock(last_end), timing.ended),
+            .worker_ns = durations[i][0..workers],
+            .worker_ops_per_s = rates[i][0..workers],
+        };
+    }
+    const payload_len = switch (config.work) {
+        .pipeline => independent.payload_len,
+        .wire => config.payload_len,
+        else => 0,
+    };
+    return output.write(.{
+        .workload = @tagName(config.work),
+        .workers = workers,
+        .payload_bytes_per_op = payload_len,
+        .capacity = if (config.work == .pipeline) independent.capacity else 0,
+        .working_set_bytes_per_worker = switch (config.work) {
+            .pipeline => @sizeOf(independent.Fixture),
+            .wire => 3 * payload_len + z.frame.header_len,
+            .memory => controls.memory_bytes,
+            else => 0,
+        },
+        .iterations = if (config.work == .startup) 1 else cycles,
+        .counts = result.?.counts,
+        .checksum = result.?.checksum,
+        .samples = samples[0..count],
+        .start = if (config.wait_ready) "ready-event" else "event",
+        .layout = "packed",
+        .job_stride = @sizeOf(runner.Job),
+    }, baseline);
 }

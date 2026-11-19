@@ -58,3 +58,5 @@ Registry operations run under the session owner. Each delegated operation checks
 ## Qualification threads
 
 The optional stress harness gives each worker separate session, stream, receiver, and buffer storage. A standard-library event releases the workers, and the host joins them before reading their results. The exercise qualifies independent ownership under concurrent execution. See [Qualification harness](test-harness.md).
+
+The qualification harness can wait for each worker to report readiness before opening the release event. It records worker-local start and completion timestamps and reads them only after joining. Readiness is a harness experiment. It grants no protocol authority and adds no synchronization to production operations.

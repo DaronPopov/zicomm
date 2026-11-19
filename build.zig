@@ -43,6 +43,7 @@ pub fn build(b: *std.Build) void {
     }
 
     const module_tests = b.addTest(.{ .root_module = test_module });
+    b.step("test-build", "Compile the qualification tests without running them").dependOn(&module_tests.step);
     const run_tests = b.addRunArtifact(module_tests);
     b.default_step.dependOn(&run_tests.step);
     const test_step = b.step("test", "Run the baseline qualification suite");

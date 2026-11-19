@@ -1,10 +1,10 @@
 # Performance methodology
 
-Run the serial benchmark in ReleaseFast on a quiet machine. Each row uses a warmup of one tenth of the stated sample iterations and five measured samples. Reported rates derive from the median batch duration. The operation count is per sample. Each encode or decode counts as one frame. Coalesced receive counts two frames per iteration and includes settlement. Independent stream progression counts one commit on each of two distinct streams. Registry retire/reuse counts a whole close, retire, and replacement admission as one operation.
+Run the serial benchmark in ReleaseFast on a quiet machine. Each row uses a warmup of one tenth of the stated sample iterations and five measured samples by default. Reported rates derive from the median batch duration. Pass 10 adds the throughput range and median absolute deviation (MAD) of duration. The operation count is per sample. Each encode or decode counts as one frame. Coalesced receive counts two frames per iteration and includes settlement. Independent stream progression counts one commit on each of two distinct streams. Registry retire/reuse counts a whole close, retire, and replacement admission as one operation.
 
 Fixture initialization and data preparation occur outside timed loops. Registry admission times batches of 32 from an empty fixed-capacity registry, with cleanup outside each timed batch. Lookup and sequencing use capacity 32 and occupancy 24, targeting the last live ID for wire lookup. The retire/reuse cycle varies occupancy from 23 to 24. Workload results feed checksums or compiler observation barriers. Timing includes loop and observation costs. Decode borrows the payload, so its reported payload MiB/s describes bytes represented by decoded frames, not bytes copied or read.
 
-The clock is Zig 0.16.0's monotonic `std.Io.Clock.awake`. Its nominal platform resolution is printed at startup. Clock calls, OS scheduling, compiler optimization, CPU frequency, and warm-cache effects can affect reported rates. Registry admission includes clock overhead per batch. Decimal digits show the reporting format, not timer accuracy. Serial ns/op is a median batch average, not a distribution of individual request latencies. Five samples do not support useful tail percentiles.
+The clock is Zig 0.16.0's monotonic `std.Io.Clock.awake`. Its nominal platform resolution is printed at startup. Clock calls, OS scheduling, compiler optimization, CPU frequency, and warm-cache effects can affect reported rates. Registry admission includes clock overhead per batch. Decimal digits show the reporting format, not timer accuracy. Serial ns/op is a median batch average, not a distribution of individual request latencies. These sample counts do not support useful tail percentiles.
 
 Stress measures aggregate frame pipelines from event release through the last join, including worker-local setup, validation, retirement, and join overhead. Post-join reference verification is outside the measured interval. A stress operation is one frame pipeline. Its rate does not estimate parallel per-operation latency. All throughput columns use payload bytes, excluding the 24-byte header.
 
@@ -55,3 +55,81 @@ Each worker used 64-byte payloads and registry capacity 2. Each row is one elaps
 | 2 | 150,000 | 600,000 | 40.05 | 14.98 | 914 | `0xcc7b1e6806d67376` |
 | 4 | 150,000 | 1,200,000 | 49.01 | 24.49 | 1,494 | `0x349f32fbf352d6e` |
 | 8 | 150,000 | 2,400,000 | 51.83 | 46.31 | 2,826 | `0x3e5a0d27099d0bf8` |
+
+## Pass 10 investigation
+
+Zig 0.16.0 ReleaseFast on the same Linux x86_64 i7-11700 host. Linux exposed eight physical cores, two logical CPUs per core, 48 KiB L1D and 512 KiB L2 per core, and 16 MiB shared L3. Affinity was unrestricted except in the listed `taskset` runs. The reported CPU governor was `powersave`. Hardware event collection was denied by the host, so cache misses, migrations, actual frequencies, and memory bandwidth were not measured. [Raw samples and per-worker results](performance-pass10.jsonl)
+
+### Scaling and the Pass 09 regression
+
+Five reruns of the original extended Pass 09 harness reproduced the two-worker regression three times. Two-worker aggregate throughput ranged from 14.66 to 33.94 million pipelines/s. One-worker rates ranged from 15.70 to 17.26 million/s. Four and eight varied from 24.54 to 62.48 and 43.70 to 82.60 million/s respectively. All checksums matched the original report. The slowdown was real in some runs and unstable across identical commands.
+
+Pass 10 keeps the pipeline workload and adds per-worker timing, separate spawn timing, and repeated runs. The first final sweep used nine samples per configuration, 150,000 cycles per worker, and a 408-byte fixture per worker. The production source is identical to Pass 09.
+
+| Workers | Ops/sample | Median ms | MAD ms | Million ops/s (range) | Median worker million ops/s | Completion spread ms | Scaling |
+| ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| 1 | 300,000 | 16.83 | 0.19 | 17.83 (17.31–18.09) | 17.93 | 0.00 | 1.00× |
+| 2 | 600,000 | 17.32 | 0.17 | 34.64 (33.43–35.19) | 17.48 | 0.14 | 1.94× |
+| 4 | 1,200,000 | 17.96 | 0.22 | 66.81 (65.21–67.68) | 17.14 | 0.46 | 3.75× |
+| 8 | 2,400,000 | 25.58 | 0.44 | 93.82 (91.82–113.99) | 16.24 | 7.40 | 5.26× |
+
+The median worker column takes the median worker-local rate within each sample and then across samples. Completion spread is the median difference between first and last worker completion timestamps. Aggregate timing includes release and joining. The second final sweep measured 17.74, 34.80, 66.02, and 110.61 million/s. Thus the final harness did not reproduce the two-worker regression in either sweep, while eight-worker results remained variable and sublinear.
+
+### Scheduling and fixture layout
+
+| Shared CPU mask | Workers | Million pipelines/s |
+| --- | ---: | ---: |
+| 0,1 (two cores) | 2 | 27.15 (18.29–35.43) |
+| 0,8 (one core, two siblings) | 2 | 21.09 (17.97–21.54) |
+| 0–7 (eight cores) | 8 | 89.08 (69.49–112.69) |
+| 0–3,8–11 (four cores, both siblings) | 8 | 81.99 (63.63–82.55) |
+| 0–15 (unrestricted) | 16 | 138.62 (110.44–145.53) |
+
+The host scheduled workers within each shared mask. The experiment did not pin individual workers. The sibling mask reduced throughput at the same worker count. The unrestricted 16-worker test processed 4.8 million verified pipelines per sample at 138.62 million/s, or 7.78× the first one-worker median. These results demonstrate topology sensitivity on this host. They leave the cause of individual Pass 09 outliers unresolved.
+
+The original harness wrote each result once; its worker fixture had hot mutable buffers. Packed Pass 10 jobs can share boundary cache lines. A temporary 64-byte-aligned candidate changed the job stride from 496 to 512 bytes. It improved the first two-worker run from 31.52 to 34.68 million/s, then reduced the repeat from 34.82 to 32.22 million/s. At eight workers, packed and isolated medians were 91–93 million/s in both comparisons. The temporary padding was removed. The comparison does not isolate hardware false sharing as a cause.
+
+### Startup, bookkeeping, and working set
+
+Startup-only controls separated thread creation from release through final join. The ready mode used the same one-shot event after all workers reported readiness.
+
+| Workers | Event spawn µs | Event release-to-join µs | Ready release-to-join µs | Event join tail µs |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 85.1 | 15.6 | 15.0 | 12.2 |
+| 2 | 175.3 | 26.8 | 24.3 | 23.3 |
+| 4 | 350.8 | 46.1 | 42.9 | 40.9 |
+| 8 | 718.0 | 84.1 | 85.1 | 76.4 |
+
+For the 300-cycle test, waiting for readiness changed the one-worker median from 52.3 to 49.2 µs and the eight-worker median from 155.9 to 142.4 µs, excluding the separate readiness wait. The eight-worker long pipeline took 25.6 ms with the baseline event and 25.5 ms with readiness. Readiness can affect short measurements. The measured startup and join intervals are too small to explain the original tens-of-milliseconds outliers on their own.
+
+Worker-local controls and wire workloads use different operation units. Scaling below compares each row with its own one-worker baseline. Wire verifies payload bytes as well as framing. Its buffer footprint is three touched payload ranges plus the 24-byte header, excluding stack and registry metadata.
+
+| Work | Active bytes/worker | Active bytes at 8 workers | 1 worker Mops/s | 2 | 4 | 8 | 8-worker scaling |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Integer | 0 | 0 | 2935.25 | 5076.14 | 7747.13 | 10207.47 | 3.48× |
+| Private read/write | 65,536 | 524,288 | 1046.52 | 1974.67 | 3378.57 | 3742.60 | 3.58× |
+| Wire 64 B | 216 | 1,728 | 33.81 | 70.40 | 133.58 | 164.76 | 4.87× |
+| Wire 4 KiB | 12,312 | 98,496 | 3.81 | 7.44 | 14.50 | 20.44 | 5.37× |
+| Wire 64 KiB | 196,632 | 1,573,056 | 0.18 | 0.36 | 0.70 | 1.16 | 6.31× |
+
+The memory control and every wire size scaled sublinearly despite isolated worker state. The larger wire cases do more copy and verification work and touch more private storage. The data show working-set sensitivity and do not identify a cache level or bandwidth ceiling. Serial last-ID lookup also depends on the search length. At capacity/occupancy 32/24 the registry backing was 1,832 bytes. At 128/96 it was 7,208 bytes. Neither control is subtracted from pipeline timing.
+
+### Serial and platform qualification
+
+Timed loops keep compiler observation barriers where memory escapes and publish stable checksums across samples. Encode varies the sequence and consumes emitted bytes. Stream admission verifies its final receive position. The ReleaseFast binary contains wire-header loads and stores, and receiver feed calls in the exercised paths. These checks establish observability for the qualified loops. Optimized inlining and hot fixtures still make the measurements specific to this harness.
+
+| Selected workload | Payload B | Ops/sample | Median ms | MAD ms | Median ns/op | Million ops/s (range) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `encode` | 64 | 1,600,000 | 6.57 | 0.06 | 4.1 | 243.50 (238.73–245.82) |
+| `decode` | 64 | 1,600,000 | 2.00 | 0.01 | 1.3 | 798.29 (791.67–811.32) |
+| `encode` | 65,536 | 65,536 | 79.22 | 0.09 | 1208.8 | 0.83 (0.82–0.83) |
+| `decode` | 65,536 | 1,600,000 | 1.99 | 0.01 | 1.2 | 803.79 (781.14–808.36) |
+| `receive_complete` | 64 | 800,000 | 8.40 | 0.01 | 10.5 | 95.25 (94.52–95.31) |
+| `receive_bytewise` | 64 | 80,000 | 26.19 | 0.06 | 327.4 | 3.05 (3.04–3.07) |
+| `stream_commit` | 0 | 1,600,000 | 8.20 | 0.01 | 5.1 | 195.09 (192.72–195.30) |
+| `registry_wire` | 0 | 1,600,000 | 16.94 | 0.18 | 10.6 | 94.46 (93.38–95.61) |
+| `registry_wire_large` | 0 | 1,600,000 | 73.68 | 0.10 | 46.1 | 21.72 (21.36–21.74) |
+
+All 21 workloads ran in Debug and ReleaseFast. The raw data include every row and sample. The Windows x86_64 ReleaseFast harness and correctness executable cross-compiled. Native Windows execution was unavailable and remains unverified. No emulation was installed.
+
+The evidence supports a host- and harness-sensitive scaling result, with topology effects demonstrated under constrained affinity. Cache-line traffic, frequency changes, migration, and competing activity remain unresolved explanations for specific outliers. Throughput is for in-memory workloads with independent ownership. Production transport and shared-session concurrency remain outside the qualification.

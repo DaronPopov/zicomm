@@ -31,4 +31,6 @@ zig build bench -Doptimize=ReleaseFast
 zig build stress -Doptimize=ReleaseFast
 ```
 
-Optional qualification runs separately from the correctness suite. The benchmark is serial. Stress runs independent fixtures on up to eight joined workers. See the [harness commands](docs/test-harness.md) and [performance methodology](docs/performance.md).
+Optional qualification runs separately from the correctness suite. The benchmark is serial. Stress runs independent fixtures on up to sixteen joined workers. See the [harness commands](docs/test-harness.md) and [performance methodology](docs/performance.md).
+
+Use `-- --json` for raw samples and `-- --extended` for longer measurements. Stress supports readiness and workload controls for comparing scheduling and harness overhead.

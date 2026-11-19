@@ -3,7 +3,7 @@ const z = @import("zicomm");
 const metrics = @import("../harness/metrics.zig");
 const fixtures = @import("../harness/fixtures.zig");
 
-const sample_count = 5;
+const reporting = @import("../harness/report.zig");
 const registry_capacity = 32;
 const lookup_occupancy = 24;
 
@@ -20,6 +20,7 @@ const Work = enum {
     registry_admit,
     registry_handle,
     registry_wire,
+    registry_wire_large,
     registry_commit,
     registry_retire_reuse,
 };
@@ -45,12 +46,14 @@ fn wire_sample(comptime work: Work, io: std.Io, iterations: usize, len: usize) !
 
     var checksum: u64 = 0;
     const began = std.Io.Clock.awake.now(io);
-    for (0..iterations) |_| {
+    for (0..iterations) |i| {
         switch (work) {
             .encode => {
-                const encoded = try z.codec.encode(&wire, value);
+                var varying = value;
+                varying.header.sequence = i;
+                const encoded = try z.codec.encode(&wire, varying);
                 std.mem.doNotOptimizeAway(encoded.ptr);
-                checksum +%= encoded[encoded.len - 1];
+                checksum +%= encoded[encoded.len - 1] +% @as(u64, encoded[19]);
             },
             .decode => {
                 std.mem.doNotOptimizeAway(input.ptr);
@@ -94,6 +97,10 @@ fn stream_sample(comptime work: Work, io: std.Io, iterations: usize) !Sample {
         }
     }
     const ended = std.Io.Clock.awake.now(io);
+    if (work == .stream_admit) {
+        if (try a.next_recv() != iterations) return error.BadSequence;
+        checksum = try a.next_recv();
+    }
     try a.begin_close();
     try a.finish_close();
     try b.begin_close();
@@ -103,7 +110,9 @@ fn stream_sample(comptime work: Work, io: std.Io, iterations: usize) !Sample {
 
 fn registry_sample(comptime work: Work, io: std.Io, iterations: usize) !Sample {
     var backing: z.session.Storage = .{};
-    var slots: [registry_capacity]z.session.Slot = undefined;
+    const capacity = if (work == .registry_wire_large) 128 else registry_capacity;
+    const occupancy = if (work == .registry_wire_large) 96 else lookup_occupancy;
+    var slots: [capacity]z.session.Slot = undefined;
     var checksum: u64 = 0;
     if (work == .registry_admit) {
         var ns: u64 = 0;
@@ -131,16 +140,16 @@ fn registry_sample(comptime work: Work, io: std.Io, iterations: usize) !Sample {
 
     const session = try z.session.Session.init(&backing, &slots, 1);
     var key: z.session.StreamHandle = undefined;
-    for (1..lookup_occupancy + 1) |id| key = try session.admit_stream(@intCast(id));
+    for (1..occupancy + 1) |id| key = try session.admit_stream(@intCast(id));
     const began = std.Io.Clock.awake.now(io);
     for (0..iterations) |i| {
         switch (work) {
             .registry_handle => checksum +%= (try session.lookup(key)).id,
-            .registry_wire => checksum +%= (try session.find(lookup_occupancy)).slot,
+            .registry_wire, .registry_wire_large => checksum +%= (try session.find(occupancy)).slot,
             .registry_commit => checksum +%= try session.commit(key),
             .registry_retire_reuse => {
                 try fixtures.close_stream(session, key);
-                key = try session.admit_stream(@intCast(lookup_occupancy + i + 1));
+                key = try session.admit_stream(@intCast(occupancy + i + 1));
                 checksum +%= key.generation;
             },
             else => unreachable,
@@ -148,7 +157,7 @@ fn registry_sample(comptime work: Work, io: std.Io, iterations: usize) !Sample {
         std.mem.doNotOptimizeAway(session);
     }
     const ended = std.Io.Clock.awake.now(io);
-    for (1..lookup_occupancy) |id| try fixtures.close_stream(session, try session.find(@intCast(id)));
+    for (1..occupancy) |id| try fixtures.close_stream(session, try session.find(@intCast(id)));
     try fixtures.close_stream(session, key);
     try session.begin_close();
     try session.finish_close();
@@ -163,17 +172,20 @@ fn sample(comptime work: Work, io: std.Io, iterations: usize, len: usize) !Sampl
     };
 }
 
-fn report(comptime work: Work, io: std.Io, iterations: usize, len: usize) !void {
+fn report(comptime work: Work, io: std.Io, iterations: usize, len: usize, count: usize, output: reporting.Output) !void {
     try validate(iterations, len);
     const warmup = @max(1, iterations / 10);
     const warmed = try sample(work, io, warmup, len);
     std.mem.doNotOptimizeAway(warmed.checksum);
-    var times: [sample_count]u64 = undefined;
-    var checksum: u64 = 0;
-    for (&times) |*time| {
+    var samples: [metrics.max_samples]reporting.Sample = undefined;
+    var checksum: ?u64 = null;
+    for (samples[0..count]) |*entry| {
         const measured = try sample(work, io, iterations, len);
-        time.* = measured.ns;
-        checksum +%= measured.checksum;
+        entry.* = .{ .elapsed_ns = measured.ns };
+        if (checksum) |previous| {
+            if (measured.checksum != previous) return error.BenchmarkMismatch;
+        }
+        checksum = measured.checksum;
     }
     const factor: u64 = switch (work) {
         .receive_coalesced, .stream_independent => 2,
@@ -181,35 +193,42 @@ fn report(comptime work: Work, io: std.Io, iterations: usize, len: usize) !void 
     };
     const ops = iterations * factor;
     const bytes = ops * len;
-    const ns = try metrics.median_ns(&times);
-    const rates = try metrics.Rates.calculate(.{ .ops = ops, .payload_bytes = bytes }, ns);
-    std.debug.print("{s} | {d} | {d} | {d} | {d} | {d:.0} | {d:.1} | {d:.1} | 0x{x}\n", .{
-        @tagName(work), len, iterations, ops, ns, rates.ops_per_s, rates.mib_per_s, rates.ns_per_op, checksum,
-    });
+    const capacity: usize = switch (work) {
+        .registry_admit, .registry_handle, .registry_wire, .registry_commit, .registry_retire_reuse => registry_capacity,
+        .registry_wire_large => 128,
+        else => 0,
+    };
+    _ = try output.write(.{
+        .workload = @tagName(work),
+        .payload_bytes_per_op = len,
+        .capacity = capacity,
+        .working_set_bytes_per_worker = if (capacity == 0) 0 else @sizeOf(z.session.Storage) + capacity * @sizeOf(z.session.Slot),
+        .iterations = iterations,
+        .counts = .{ .ops = ops, .payload_bytes = bytes },
+        .checksum = checksum.?,
+        .samples = samples[0..count],
+    }, null);
 }
 
-pub fn run(io: std.Io, extended: bool) !void {
+pub fn run(io: std.Io, extended: bool, count: usize, output: reporting.Output) !void {
     const scale: usize = if (extended) 8 else 1;
-    std.debug.print("serial workers=1 samples={d} scale={d} registry_capacity={d} registry_occupancy=24 (admit: 0..32, retire/reuse: 23..24)\n", .{
-        sample_count, scale, registry_capacity,
-    });
-    std.debug.print("workload | payload B/op | iterations/sample | ops/sample | median ns/sample | ops/s | payload MiB/s | ns/op | checksum\n", .{});
     for ([_]usize{ 0, 64, 4096, z.frame.max_payload_len }) |len| {
-        try report(.encode, io, scale * (if (len >= 4096) @as(usize, 8192) else 200_000), len);
-        try report(.decode, io, scale * 200_000, len);
+        try report(.encode, io, scale * (if (len >= 4096) @as(usize, 8192) else 200_000), len, count, output);
+        try report(.decode, io, scale * 200_000, len, count, output);
     }
-    try report(.receive_complete, io, scale * 100_000, 64);
-    try report(.receive_fragmented, io, scale * 50_000, 64);
-    try report(.receive_bytewise, io, scale * 10_000, 64);
-    try report(.receive_coalesced, io, scale * 50_000, 64);
-    try report(.stream_commit, io, scale * 200_000, 0);
-    try report(.stream_admit, io, scale * 200_000, 0);
-    try report(.stream_independent, io, scale * 100_000, 0);
-    try report(.registry_admit, io, scale * 32_000, 0);
-    try report(.registry_handle, io, scale * 200_000, 0);
-    try report(.registry_wire, io, scale * 200_000, 0);
-    try report(.registry_commit, io, scale * 200_000, 0);
-    try report(.registry_retire_reuse, io, scale * 50_000, 0);
+    try report(.receive_complete, io, scale * 100_000, 64, count, output);
+    try report(.receive_fragmented, io, scale * 50_000, 64, count, output);
+    try report(.receive_bytewise, io, scale * 10_000, 64, count, output);
+    try report(.receive_coalesced, io, scale * 50_000, 64, count, output);
+    try report(.stream_commit, io, scale * 200_000, 0, count, output);
+    try report(.stream_admit, io, scale * 200_000, 0, count, output);
+    try report(.stream_independent, io, scale * 100_000, 0, count, output);
+    try report(.registry_admit, io, scale * 32_000, 0, count, output);
+    try report(.registry_handle, io, scale * 200_000, 0, count, output);
+    try report(.registry_wire, io, scale * 200_000, 0, count, output);
+    try report(.registry_wire_large, io, scale * 200_000, 0, count, output);
+    try report(.registry_commit, io, scale * 200_000, 0, count, output);
+    try report(.registry_retire_reuse, io, scale * 50_000, 0, count, output);
 }
 
 test "invalid benchmark configuration rejects zero, oversized payload and iteration count" {

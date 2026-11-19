@@ -11,12 +11,12 @@ zig build stress -Doptimize=ReleaseFast
 zig build stress -Doptimize=ReleaseFast -- --workers 2 --cycles 15000
 zig build bench -Doptimize=ReleaseFast -- --extended
 zig build stress -Doptimize=ReleaseFast -- --extended
-zig build harness-build -Dtarget=x86_64-windows -Doptimize=ReleaseFast
+zig build harness-build test-build -Dtarget=x86_64-windows -Doptimize=ReleaseFast
 ```
 
 - **Correctness** Both build entry points run the same suite, including the existing wire, receive, stream, and session tests. Harness tests use short fixed workloads and injected failures. Assertions do not use elapsed time or scheduling order.
 - **Benchmark** A single worker executes each workload in series. Extended mode uses eight times the default iterations per sample.
-- **Stress** The default sweep runs 1, 2, 4, and 8 workers, with 15,000 cycles per worker. Extended mode uses 150,000. Use `--workers` to select any count from 1 through 8 and `--cycles` to override the cycle count from 1 through 250,000. Each cycle initializes independent protocol state, verifies two frame pipelines, and settles and retires its resources.
+- **Stress** The default sweep runs 1, 2, 4, and 8 workers, with 15,000 cycles per worker. Extended mode uses 150,000. Use `--workers` to select any count from 1 through 16 and `--cycles` to override the cycle count from 1 through 250,000. Each cycle initializes independent protocol state, verifies two frame pipelines, and settles and retires its resources.
 
 ## Worker start and completion
 
@@ -25,3 +25,16 @@ The orchestrator prepares a fixed array of jobs, each with its own backing stora
 If spawning fails, the orchestrator publishes cancellation before setting the event and joins the successfully spawned prefix. Those workers publish cancellation without entering protocol code. On a normal start, every worker runs its finite workload and publishes one result. The orchestrator joins every thread before reading the result slots or propagating a worker error. A worker failure does not interrupt other finite jobs. No protocol operation holds a synchronization lock. Worker inputs and results are deterministic. Operating-system scheduling is nondeterministic.
 
 Stress checks full decoded payloads, assembled metadata, sequence progression, handle resolution, and stale handle rejection. After joining, the orchestrator validates each worker's count and checksum against an independent seeded reference and aggregates the verified results. Stress shares no mutable protocol state and qualifies independent fixtures only.
+
+## Repeated measurements and controls
+
+Both performance modes accept `--samples N` (odd, 1 through 15, default 5) and `--json`. JSON Lines go to stdout with raw durations and per-worker timing and rates. One stress sweep compares each worker count with its own one-worker workload baseline. Use `--workers 16` for an explicit wider run.
+
+```sh
+zig build bench -Doptimize=ReleaseFast -- --extended --json
+zig build stress -Doptimize=ReleaseFast -- --extended --json
+zig build stress -Doptimize=ReleaseFast -- --work startup --ready --json
+zig build stress -Doptimize=ReleaseFast -- --work wire --payload 65536 --cycles 12000 --json
+```
+
+Stress accepts `--work pipeline|startup|integer|memory|wire`. The default pipeline is the full independent correctness workload. Startup dispatches one no-work completion per worker. Integer updates one local accumulator and memory updates a 64 KiB private array. Wire encodes, decodes, assembles, verifies, and settles one frame per iteration, with payloads from 1 through 65,536 bytes. Use `--ready` to wait for explicit worker readiness before releasing the common event. Readiness is an experimental control. The host waits for readiness only after successful creation of all requested workers, so the partial-spawn cleanup path releases and joins the started prefix without waiting for missing workers.
