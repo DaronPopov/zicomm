@@ -315,3 +315,86 @@ Each case uses one warmup and three measured samples. Network and mixed cases co
 At eight connections the mixed free-threaded thread result ranged from about 133,000 to 163,000 frames/s, compared with about 23,800 to 25,100 frames/s on conventional threads. The mixed workload counted one Python computation per frame. Free-threaded threads used more CPU and memory. Single-loop asyncio remained near one CPU core on both runtimes. Pressure-limited streaming showed roughly 41–42 ms p95 send latency at 32 connections and no consistent free-threaded throughput advantage. Those timings describe the constrained socket configuration and do not identify a kernel cause.
 
 The harness also times the native frame lifecycle through Python without I/O, a TCP-only 64-byte round trip without Zicomm, and the Python computation in isolation. In the conventional threaded network run their medians were 0.31 µs, 5.92 µs and 22.23 µs respectively. These controls describe distinct workloads and are not subtracted from end-to-end timings. Small-frame samples are short, and the figures are machine-local loopback measurements.
+
+### Pass 21 multicore scaling and backpressure
+
+Linux x86_64, kernel 7.0.0-38, glibc 2.43, Intel Core i7-11700 with 8 physical cores, 16 logical CPUs, SMT enabled, and about 61.6 GiB RAM. The available affinity mask was CPUs 0–15, with siblings `n` and `n+8`. The frequency governor was `powersave`. Chrome and the desktop session remained active. Both CPython builds were 3.15.0, the free-threaded GIL stayed disabled, and all models used the same Zig 0.16.0 ReleaseFast core. uv was 0.13.1.
+
+The exact Pass 20 mixed workload at eight connections and 1 KiB measured **147,946 frames/s, 94 µs median RTT and 8.0 CPU cores** with free-threaded threads. Conventional threads measured **26,358 frames/s and 537 µs**. Both throughput medians were within 6% of Pass 20. The shorter RTT is consistent with run-to-run variation on this shared host.
+
+#### Scaling and affinity
+
+The primary matrix used 1–64 connections in powers of two, 256 exchanges per connection, one warmup and three samples. All four models ran 1 KiB mixed and 4 KiB framed and unframed traffic. The 64 B and 64 KiB controls ran at eight and 32 connections. Client and server share one process and any imposed CPU budget. The raw control uses the same endpoint ownership, sockets, options and pacing and bypasses framing during transfer. It retains comparable endpoint setup. RTT includes both socket paths, framing and, in mixed runs, deterministic Python calculation on both peers. p99 pools at least 1,000 observations. The data also contain p95, maxima, measured sample counts and throughput ranges.
+
+| Mixed 1 KiB, free-threaded threads | Frames/s | Gain over one connection | Frames per CPU-second | CPU cores | Median / p99 RTT |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 140,196 | 5.1× | 17,173 | 8.1 | 109 / 174 µs |
+| 16 | 160,483 | 5.9× | 14,859 | 10.9 | 138 / 569 µs |
+| 32 | 186,421 | 6.8× | 14,480 | 12.9 | 142 / 1,226 µs |
+| 64 | 192,643 | 7.1× | 14,201 | 13.6 | 353 / 1,912 µs |
+
+Throughput per CPU-second was already falling at eight connections. Doubling from 32 to 64 added just 6,223 frames/s while p99 rose 56%. Conventional threads stayed near 25,000 frames/s from eight to 64, and both asyncio loops remained near one CPU core. At 64 connections conventional threaded p99 was 14.3 ms while its median throughput declined.
+
+A five-sample, 1,024-exchange repeat of the free-threaded 4 KiB network case peaked at **870,204 frames/s at 16 connections**, then reached **846,520 at 32** and **506,999 at 64**. The unframed control also peaked at 16, at 1.28M payload blocks/s, and fell to 1.07M at 64. Framed p99 rose from 56 to 778 µs and raw p99 rose from 34 to 365 µs. The shared peak implicates the socket and thread execution path in the saturation. The larger framed drop leaves additional overhead unresolved.
+
+| CPU placement, 16 mixed connections | Free-threaded frames/s | Conventional frames/s |
+| --- | ---: | ---: |
+| One logical CPU | 31,400 | 32,900 |
+| Two SMT siblings | 29,400 | 21,000 |
+| Two physical cores | 59,900 | 26,400 |
+| Four physical cores | 112,100 | 27,200 |
+| Eight physical cores, one thread each | 202,900 | 25,800 |
+| Full 16 logical CPUs | 151,100 | 23,200 |
+
+The physical-core comparison supports a CPU-capacity limit for mixed execution. In the socket-free control, free-threaded Python peaked at 309,000 verified calculations/s with eight workers, below which four workers delivered 165,000. Sixteen workers used 15.7 core equivalents and delivered 292,000. Conventional Python stayed around 44,000–47,000/s at roughly one core. SMT placement and contention matter here, with exact kernel and frequency effects unresolved.
+
+CPython all-thread sampling at 16 mixed connections found the calculation loop and the socket send/receive call sites most often. The free-threaded capture had a high sampling error rate of about 72%, versus about 21% conventional. These samples identify hot paths with limited precision. Kernel counters were unavailable because `perf_event_paranoid=4` denied access. The profiles could not separate kernel scheduling, copying, allocation and native locking reliably.
+
+#### Socket-free protocol controls
+
+Median ns/op at 64 B. Zig and C ABI reuse caller storage, while Python includes object conversion, copies of decoded payloads and allocation for new sessions. Ingress/egress includes prepare, commit, admission and both settlements.
+
+| Operation | Zig direct | C ABI | Conventional Python | Free-threaded Python |
+| --- | ---: | ---: | ---: | ---: |
+| Encode | 5.3 | 6.9 | 94 | 117 |
+| Decode | 1.7 | 3.8 | 300 | 346 |
+| Session and stream lifecycle | 4.0 | 20.1 | 223 | 251 |
+| Ingress and egress | 32.0 | 41.6 | 312 | 356 |
+
+Changing registry capacity from one to eight still allows one active frame per direction. It did not remove the mixed scaling knee. The experiment cannot measure the effect of multiple committed frames, which would require a different ownership contract. Production code and its frame window were left unchanged.
+
+#### Pressure, large transfers and memory
+
+The one-connection pressure case transfers 4 MiB of indexed 64 KiB frames with CRC verification. The receiver observes one full native pending frame by requesting the other stream, then accepts it. Three runs per case followed a warmup. The table reports elapsed send time only for frames that encountered a short write or would-block. It includes work around those syscalls.
+
+| Consumer or socket control | Payload MiB/s | Time in pressured sends | Longest pressured send |
+| --- | ---: | ---: | ---: |
+| Immediate, 32 KiB requested send buffer | 1.74 | 2.30 s | 42 ms |
+| 1 ms delay per frame | 51.94 | 76 ms | 2.5 ms |
+| 10 ms delay per frame | 6.08 | 657 ms | 20.6 ms |
+| Stall 50 ms, then resume | 1.67 | 2.40 s | 42 ms |
+| Immediate, 64 KiB requested send buffer | 688.26 | 1.0 ms | 0.1 ms |
+
+Linux reported 65,536 bytes for the smaller socket setting, below a 65,560-byte wire frame. It reported 131,072 bytes for the larger setting. The repeat isolated a major socket-configuration effect. Consumer pacing also changed progress, so the fast-consumer row does not establish a general speed limit. The stall observed up to 16,360 bytes of retained suffix and one 65,536-byte pending native payload. A pressured send first completed about 0.3 ms after releasing the stall. Reset tests delivered an error during a pressured send and a blocked receive. An independent connection remained usable. A pending stream could not be retired until its frame was consumed or the session closed.
+
+| Bulk transfer | Median time | Median payload rate | Process peak RSS |
+| --- | ---: | ---: | ---: |
+| 1 MiB | 1.8 ms | 561 MiB/s | 30.0 MiB |
+| 64 MiB | 77 ms | 828 MiB/s | 29.9 MiB |
+| 1 GiB | 1.08 s | 949 MiB/s | 30.0 MiB |
+
+The bulk runner generates and verifies one frame at a time. Three fresh processes per size after warmup validated the complete CRC and frame order. Process high-water RSS stayed near 30 MiB across these sizes. Dedicated 4 KiB threaded runs at 1, 8, 32 and 64 connections used **33, 44, 78 and 120 MiB** free-threaded, and **24, 26, 35 and 46 MiB** conventional. Each connection has two endpoints. Each capacity-one endpoint accounts for 131,824 native bytes, up to 16 KiB retained input, and up to 65,560 bytes of outbound Python copy. Total RSS also includes allocator overhead, thread stacks, timing samples and Python objects. Kernel socket memory is outside process RSS.
+
+#### Reproduction
+
+[Saved measurements](../python/benchmarks/results/pass21.json) contain the compact summaries, affinity masks, and wheel digest. For example:
+
+```sh
+python -I python/benchmarks/network.py threads --family mixed --payloads 1024 --frames 256
+taskset -c 0-7 python -I python/benchmarks/network.py threads --family mixed --connections 16 --payloads 1024 --frames 256
+python -B python/benchmarks/scaling.py transfer --mib 1024
+uv run --no-project --with matplotlib python/benchmarks/plot_scaling.py \
+  python/benchmarks/results/pass21.json mixed-scaling.png
+```
+
+Linux native qualification passed. The macOS arm64 core cross-built, with networking measurements and native execution unverified.

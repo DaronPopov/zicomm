@@ -47,6 +47,16 @@ def summary(values):
     return {"median": median(values), "min": min(values), "max": max(values)}
 
 
+def peak_rss():
+    if sys.platform == "linux":
+        with open("/proc/self/status", encoding="ascii") as status:
+            for line in status:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1])
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak // 1024 if sys.platform == "darwin" else peak
+
+
 def native_components(payload, count):
     """Measure the Python/C/native frame lifecycle in isolation from sockets."""
     tx, rx = zicomm.Session(1), zicomm.Session(1)
@@ -95,7 +105,31 @@ def raw_loopback(payload, count):
             return (perf_counter() - start) / count
 
 
-def threaded_sample(count, payload, frames, family):
+def read_exact(sock, size):
+    data = bytearray(size)
+    offset = 0
+    with memoryview(data) as view:
+        while offset < size:
+            n = sock.recv_into(view[offset:])
+            if not n:
+                raise EOFError("unframed TCP endpoint disconnected")
+            offset += n
+    return data
+
+
+async def read_exact_async(loop, sock, size):
+    data = bytearray(size)
+    offset = 0
+    with memoryview(data) as view:
+        while offset < size:
+            n = await loop.sock_recv_into(sock, view[offset:])
+            if not n:
+                raise EOFError("unframed TCP endpoint disconnected")
+            offset += n
+    return data
+
+
+def threaded_sample(count, payload, frames, family, capacity=1):
     streaming = family == "stream"
     expected = compute(payload) if family == "mixed" else None
     started, finished = [], []
@@ -110,6 +144,13 @@ def threaded_sample(count, payload, frames, family):
             with connect() as conn:
                 tune(conn, streaming)
                 stream = conn.open_stream()
+                if family == "raw":
+                    send = conn._socket.sendall
+
+                    def recv():
+                        return read_exact(conn._socket, len(payload))
+                else:
+                    send, recv = stream.send, stream.recv
                 start.wait()
                 began = perf_counter()
                 latencies = []
@@ -118,19 +159,19 @@ def threaded_sample(count, payload, frames, family):
                         for _ in range(frames):
                             stamp = perf_counter()
                             if sending:
-                                stream.send(payload)
+                                send(payload)
                             else:
-                                check(stream.recv(), payload, expected)
+                                check(recv(), payload, expected)
                             if sending:
                                 latencies.append(perf_counter() - stamp)
                 else:
                     for _ in range(frames):
                         stamp = perf_counter()
                         if sender:
-                            stream.send(payload)
-                        check(stream.recv(), payload, expected)
+                            send(payload)
+                        check(recv(), payload, expected)
                         if not sender:
-                            stream.send(payload)
+                            send(payload)
                         else:
                             latencies.append(perf_counter() - stamp)
                 result.set_result((latencies, perf_counter() - began, conn._native_bytes))
@@ -153,11 +194,11 @@ def threaded_sample(count, payload, frames, family):
         host, port = address.getsockname()
         try:
             for _ in range(count):
-                spawn(lambda: zicomm.connect(host, port, capacity=1, timeout=30), True)
+                spawn(lambda: zicomm.connect(host, port, capacity=capacity, timeout=30), True)
             for _ in range(count):
                 sock, _ = address.accept()
                 sock.settimeout(30)
-                spawn(lambda sock=sock: zicomm.adopt_socket(sock, capacity=1), False)
+                spawn(lambda sock=sock: zicomm.adopt_socket(sock, capacity=capacity), False)
             start.wait()
             finish.wait()
         except BaseException:
@@ -171,7 +212,7 @@ def threaded_sample(count, payload, frames, family):
             [result.result() for _, result in results])
 
 
-async def asynchronous_sample(count, payload, frames, family):
+async def asynchronous_sample(count, payload, frames, family, capacity=1):
     streaming = family == "stream"
     expected = compute(payload) if family == "mixed" else None
     loop = asyncio.get_running_loop()
@@ -183,6 +224,15 @@ async def asynchronous_sample(count, payload, frames, family):
         async with connection as conn:
             tune(conn, streaming)
             stream = await conn.open_stream()
+            if family == "raw":
+                async def send(data):
+                    await asyncio.sleep(0)
+                    await loop.sock_sendall(conn._socket, data)
+
+                async def recv():
+                    return await read_exact_async(loop, conn._socket, len(payload))
+            else:
+                send, recv = stream.send, stream.recv
             readiness.put_nowait(None)
             await start.wait()
             began = perf_counter()
@@ -192,19 +242,19 @@ async def asynchronous_sample(count, payload, frames, family):
                     for _ in range(frames):
                         stamp = perf_counter()
                         if sending:
-                            await stream.send(payload)
+                            await send(payload)
                         else:
-                            check(await stream.recv(), payload, expected)
+                            check(await recv(), payload, expected)
                         if sending:
                             latencies.append(perf_counter() - stamp)
             else:
                 for _ in range(frames):
                     stamp = perf_counter()
                     if sender:
-                        await stream.send(payload)
-                    check(await stream.recv(), payload, expected)
+                        await send(payload)
+                    check(await recv(), payload, expected)
                     if not sender:
-                        await stream.send(payload)
+                        await send(payload)
                     else:
                         latencies.append(perf_counter() - stamp)
             done.put_nowait((latencies, perf_counter() - began, conn._native_bytes))
@@ -212,7 +262,7 @@ async def asynchronous_sample(count, payload, frames, family):
     async def server_endpoint(sock):
         with sock:
             sock.setblocking(False)
-            await actor(zicomm.adopt_socket_async(sock, capacity=1), False)
+            await actor(zicomm.adopt_socket_async(sock, capacity=capacity), False)
 
     began = perf_counter()
     with listener(count) as address:
@@ -220,7 +270,7 @@ async def asynchronous_sample(count, payload, frames, family):
         host, port = address.getsockname()
         async with asyncio.timeout(30), asyncio.TaskGroup() as workers:
             for _ in range(count):
-                workers.create_task(actor(zicomm.connect_async(host, port, capacity=1), True))
+                workers.create_task(actor(zicomm.connect_async(host, port, capacity=capacity), True))
             for _ in range(count):
                 sock, _ = await loop.sock_accept(address)
                 workers.create_task(server_endpoint(sock))
@@ -236,13 +286,15 @@ async def asynchronous_sample(count, payload, frames, family):
     return setup, elapsed, cpu, results
 
 
-def run_case(mode, sessions, family, size, samples):
-    frames = 16 if family == "stream" else 64
+def run_case(mode, sessions, family, size, samples, frames=None, capacity=1):
+    if frames is None:
+        frames = 16 if family == "stream" else 64
     payload = bytes(range(256)) * (size // 256) + bytes(range(size % 256))
     run = threaded_sample if mode == "threads" else lambda *args: asyncio.run(asynchronous_sample(*args))
-    run(sessions, payload, frames, family)
-    observations = [run(sessions, payload, frames, family) for _ in range(samples)]
+    run(sessions, payload, frames, family, capacity)
+    observations = [run(sessions, payload, frames, family, capacity) for _ in range(samples)]
     rates, bandwidth, cpu_use, setups, progress, latency, tail = [], [], [], [], [], [], []
+    latency_samples = []
     for setup, elapsed, cpu, endpoints in observations:
         count = sessions * frames * 2
         rates.append(count / elapsed)
@@ -251,8 +303,10 @@ def run_case(mode, sessions, family, size, samples):
         setups.append(setup * 1000)
         progress.append(max(row[1] for row in endpoints) * 1000)
         times = sorted(t for row in endpoints for t in row[0])
+        latency_samples.extend(times)
         latency.append(median(times) * 1e6)
         tail.append(times[(len(times) - 1) * 95 // 100] * 1e6)
+    latency_samples.sort()
     return {
         "family": family, "sessions": sessions, "payload_bytes": size, "samples": samples,
         "frames_per_session_each_direction": frames,
@@ -260,21 +314,37 @@ def run_case(mode, sessions, family, size, samples):
         "setup_ms": summary(setups), "cpu_percent_one_core": summary(cpu_use),
         "latency_kind": "send" if family == "stream" else "round_trip",
         "median_us": summary(latency), "p95_us": summary(tail),
+        "pooled_latency_count": len(latency_samples),
+        "pooled_p99_us": (latency_samples[(len(latency_samples) - 1) * 99 // 100] * 1e6
+                           if len(latency_samples) >= 1000 else None),
+        "observed_max_us": latency_samples[-1] * 1e6,
+        "registry_capacity": capacity,
+        "median_frames_per_cpu_second": median(
+            sessions * frames * 2 / sample[2] for sample in observations
+        ),
         "slowest_endpoint_ms": summary(progress),
-        "native_bytes_per_endpoint_capacity_1": observations[0][3][0][2],
-        "peak_rss_so_far_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss //
-                             (1024 if sys.platform == "darwin" else 1),
+        "native_bytes_per_endpoint": observations[0][3][0][2],
+        "peak_rss_so_far_kib": peak_rss(),
     }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("threads", "asyncio"))
-    parser.add_argument("--family", choices=("network", "mixed", "stream"), required=True)
+    parser.add_argument("--family", choices=("network", "mixed", "stream", "raw"), required=True)
     parser.add_argument("--samples", type=int, default=3)
+    parser.add_argument("--connections", type=int, nargs="+", default=(1, 2, 4, 8, 16, 32, 64))
+    parser.add_argument("--payloads", type=int, nargs="+")
+    parser.add_argument("--frames", type=int)
+    parser.add_argument("--capacity", type=int, default=1)
     args = parser.parse_args()
     if args.samples < 2:
         parser.error("at least two measured samples are required")
+    sizes = args.payloads or ((65536,) if args.family == "stream" else (64, 1024, 4096, 65536))
+    if (any(not 1 <= n <= 64 for n in args.connections) or
+            any(not 1 <= size <= 65536 for size in sizes) or
+            not 1 <= args.capacity <= 65536 or (args.frames is not None and args.frames < 1)):
+        parser.error("invalid connection count, payload size, registry capacity or frame count")
     payload = bytes(range(64))
     compute_times = []
     for _ in range(args.samples):
@@ -285,6 +355,7 @@ def main():
     print(json.dumps({
         "mode": args.mode, "gil": sys._is_gil_enabled(), "python": platform.python_version(),
         "platform": platform.platform(), "logical_cpus": os.cpu_count(),
+        "affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
         "python_compute_64b_us": summary(compute_times),
         "raw_loopback_64b_round_trip_us": summary([
             raw_loopback(payload, 1000) * 1e6 for _ in range(args.samples)
@@ -293,9 +364,19 @@ def main():
             native_components(payload, 1000) * 1e6 for _ in range(args.samples)
         ]),
     }), flush=True)
-    for sessions in (1, 2, 4, 8, 16, 32):
-        for size in ((65536,) if args.family == "stream" else (64, 1024, 65536)):
-            print(json.dumps(run_case(args.mode, sessions, args.family, size, args.samples)), flush=True)
+    previous = {}
+    baseline = {}
+    for sessions in sorted(set(args.connections)):
+        for size in sizes:
+            result = run_case(args.mode, sessions, args.family, size, args.samples,
+                              args.frames, args.capacity)
+            rate = result["frames_per_second"]["median"]
+            if sessions == 1:
+                baseline[size] = rate
+            result["speedup_from_one"] = rate / baseline[size] if size in baseline else None
+            result["frames_per_second_added"] = rate - previous[size] if size in previous else None
+            previous[size] = rate
+            print(json.dumps(result), flush=True)
 
 
 if __name__ == "__main__":

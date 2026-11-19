@@ -158,3 +158,16 @@ class NetworkTests(unittest.TestCase):
         for host in ("localhost", "192.0.2.1"):
             with self.assertRaises(ValueError):
                 zicomm.connect(host, 9000)
+
+    def test_close_releases_an_unaccepted_pending_frame(self):
+        raw, peer = tcp_pair()
+        with raw, peer, zicomm.adopt_socket(raw, capacity=2) as conn:
+            pending, other = conn.open_stream(), conn.open_stream()
+            peer.sendall(zicomm.encode(pending.id, 0, b"pending"))
+            with self.assertRaises(zicomm.BackpressureError):
+                other.recv()
+            with self.assertRaises(zicomm.BackpressureError):
+                pending.close()
+            conn.close()
+            conn.close()
+            self.assertEqual(peer.recv(1), b"")

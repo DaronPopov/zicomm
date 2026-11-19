@@ -47,6 +47,78 @@ fn encode(io: std.Io, comptime abi: bool, count: usize) !Measurement {
     return measure(begin, io, count, sum);
 }
 
+fn decode(io: std.Io, comptime abi: bool, count: usize) !Measurement {
+    var payload: [64]u8 = @splat(0x47);
+    var corpus: [256][88]u8 = undefined;
+    for (&corpus, 0..) |*frame, i| {
+        payload[63] = @truncate(i *% 17);
+        _ = try z.codec.encode(frame, .{
+            .header = .{ .version = z.protocol.v1, .kind = .data, .flags = 0, .stream_id = 1, .sequence = i, .len = 64 },
+            .payload = &payload,
+        });
+    }
+    std.mem.doNotOptimizeAway(&corpus);
+    var sum: u64 = 0;
+    const begin = clock.now(io);
+    for (0..count) |i| {
+        const encoded = &corpus[i % corpus.len];
+        if (abi) {
+            var frame: c.zicomm_frame = undefined;
+            try require(c.zicomm_frame_decode(encoded, encoded.len, &frame));
+            if (frame.payload.len != payload.len) return error.Length;
+            sum += frame.header.sequence + frame.payload.data[63];
+        } else {
+            const frame = try z.codec.decode(encoded);
+            if (frame.payload.len != payload.len) return error.Length;
+            sum += frame.header.sequence + frame.payload[63];
+        }
+    }
+    return measure(begin, io, count, sum);
+}
+
+fn session_lifecycle(io: std.Io, comptime abi: bool, count: usize) !Measurement {
+    var result: u64 = 0;
+    var bytes: [4096]u8 align(64) = undefined;
+    var storage: z.session.Storage = .{};
+    var slots: [1]z.session.Slot = undefined;
+    if (abi) {
+        var requirements: c.zicomm_requirements = undefined;
+        try require(c.zicomm_session_requirements(1, &requirements));
+        if (requirements.size > bytes.len or requirements.alignment > 64) return error.Storage;
+    }
+    const begin = clock.now(io);
+    for (0..count) |i| {
+        if (abi) {
+            var session: ?*c.zicomm_session = null;
+            try require(c.zicomm_session_init(&bytes, bytes.len, 1, i + 1, &session));
+            var key: c.zicomm_stream = undefined;
+            try require(c.zicomm_stream_open(session, 1, &key));
+            std.mem.doNotOptimizeAway(&bytes);
+            try require(c.zicomm_stream_begin_close(session, &key));
+            try require(c.zicomm_stream_finish_close(session, &key));
+            try require(c.zicomm_stream_retire(session, &key));
+            try require(c.zicomm_session_begin_close(session));
+            try require(c.zicomm_session_finish_close(session));
+            try require(c.zicomm_session_release(session));
+            std.mem.doNotOptimizeAway(&bytes);
+        } else {
+            const session = try z.session.Session.init(&storage, &slots, i + 1);
+            const key = try session.admit_stream(1);
+            std.mem.doNotOptimizeAway(&storage);
+            std.mem.doNotOptimizeAway(&slots);
+            try session.begin_stream_close(key);
+            try session.finish_stream_close(key);
+            try session.retire_settled(key);
+            try session.begin_close();
+            try session.finish_close();
+            std.mem.doNotOptimizeAway(&storage);
+            std.mem.doNotOptimizeAway(&slots);
+        }
+        result += 1;
+    }
+    return measure(begin, io, count, result);
+}
+
 fn measure(begin: std.Io.Timestamp, io: std.Io, count: usize, sum: u64) Measurement {
     return .{
         .ns = @as(f64, @floatFromInt(begin.durationTo(clock.now(io)).nanoseconds)) / @as(f64, @floatFromInt(count)),
@@ -155,19 +227,27 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("ABI 1.0.0 {s} {s}-{s} 64 B samples={d} iterations={d}\n", .{
         @tagName(builtin.mode), @tagName(builtin.cpu.arch), @tagName(builtin.os.tag), sample_count, iterations,
     });
-    var samples: [4][sample_count]f64 = undefined;
+    var samples: [8][sample_count]f64 = undefined;
     for (0..sample_count + 1) |sample| {
         const count: usize = if (sample == 0) 2000 else iterations;
-        const a = try encode(init.io, false, count);
-        const b = try encode(init.io, true, count);
-        const d = try zig_pipeline(init.io, count);
-        const e = try abi_pipeline(init.io, count);
-        if (a.checksum != b.checksum or d.checksum != e.checksum) return error.Checksum;
-        if (sample != 0) for ([_]Measurement{ a, b, d, e }, 0..) |value, i| {
+        const rows = [_]Measurement{
+            try encode(init.io, false, count),            try encode(init.io, true, count),
+            try decode(init.io, false, count),            try decode(init.io, true, count),
+            try session_lifecycle(init.io, false, count), try session_lifecycle(init.io, true, count),
+            try zig_pipeline(init.io, count),             try abi_pipeline(init.io, count),
+        };
+        for (0..rows.len / 2) |i| {
+            if (rows[i * 2].checksum != rows[i * 2 + 1].checksum) return error.Checksum;
+        }
+        if (sample != 0) for (rows, 0..) |value, i| {
             samples[i][sample - 1] = value.ns;
         };
     }
-    for (&samples, [_][]const u8{ "Zig encode", "C ABI encode", "Zig ingress/egress", "C ABI ingress/egress" }) |*values, name| {
+    const names = [_][]const u8{
+        "Zig encode",         "C ABI encode",         "Zig decode",         "C ABI decode",
+        "Zig session/stream", "C ABI session/stream", "Zig ingress/egress", "C ABI ingress/egress",
+    };
+    for (&samples, names) |*values, name| {
         std.mem.sort(f64, values, {}, comptime std.sort.asc(f64));
         std.debug.print("{s}: median {d:.1} ns/op (min {d:.1}, max {d:.1})\n", .{
             name, values[sample_count / 2], values[0], values[sample_count - 1],

@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import struct
 import unittest
 from unittest.mock import patch
 
@@ -152,3 +153,66 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                     stream = await conn.open_stream()
                     for _ in range(16):
                         self.assertEqual(await stream.recv(), payload)
+
+    async def test_reset_during_blocked_send_is_connection_local(self):
+        blocked = asyncio.Event()
+
+        class ObservedSocket(socket.socket):
+            def send(self, data):
+                try:
+                    n = super().send(data)
+                except BlockingIOError:
+                    blocked.set()
+                    raise
+                if n < len(data):
+                    blocked.set()
+                return n
+
+        raw, peer = tcp_pair(ObservedSocket)
+        healthy, healthy_peer = tcp_pair()
+        with raw, peer, healthy, healthy_peer:
+            raw.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            for sock in (raw, healthy, healthy_peer):
+                sock.setblocking(False)
+
+            async def bad_sender():
+                async with zicomm.adopt_socket_async(raw) as conn:
+                    stream = await conn.open_stream()
+                    with self.assertRaises(zicomm.TransportError):
+                        for _ in range(16):
+                            await stream.send(b"x" * 65536)
+                    with self.assertRaises(zicomm.InvalidStateError):
+                        await stream.send(b"retry")
+
+            async with asyncio.timeout(15), asyncio.TaskGroup() as work:
+                work.create_task(bad_sender())
+                await blocked.wait()
+                peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                peer.close()
+                async with (zicomm.adopt_socket_async(healthy) as tx,
+                            zicomm.adopt_socket_async(healthy_peer) as rx):
+                    send = await tx.open_stream()
+                    recv = await rx.open_stream()
+                    await send.send(b"still healthy")
+                    self.assertEqual(await recv.recv(), b"still healthy")
+
+    async def test_reset_while_waiting_for_receive(self):
+        raw, peer = tcp_pair()
+        waiting = asyncio.Event()
+        with raw, peer:
+            raw.setblocking(False)
+
+            async def receiver():
+                async with zicomm.adopt_socket_async(raw) as conn:
+                    stream = await conn.open_stream()
+                    waiting.set()
+                    with self.assertRaises(zicomm.TransportError):
+                        await stream.recv()
+                    with self.assertRaises(zicomm.InvalidStateError):
+                        await conn.open_stream()
+
+            async with asyncio.timeout(10), asyncio.TaskGroup() as work:
+                work.create_task(receiver())
+                await waiting.wait()
+                peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                peer.close()
