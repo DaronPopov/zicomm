@@ -1,45 +1,106 @@
 # Architecture
 
 ```text
-Application → ABI → Protocol Core → Transport Contract → Existing Transport
+Application → Python, C ABI, or Zig API → Protocol core → Host-driven transport
 ```
 
-The application supplies agent or application logic. The versioned [C ABI](abi.md) provides an entry point for native callers. The protocol core will own message semantics, binary encoding, framing, session lifecycle, authentication, encryption, and logical stream multiplexing.
+The application supplies message semantics and execution policy. The Zig core owns framing, ordered admission and commitment, session lifecycle, and logical stream multiplexing. Python uses the versioned C ABI to reach that core. [C ABI](abi.md) · [Python integration](python.md)
 
-The transport contract describes the byte I/O needed by the host. Optional Linux TCP, Unix IPC, and TLS integrations connect that contract to native byte streams. The underlying networking mechanisms will own connectivity and delivery, while Zicomm will own the meaning and protection of the messages carried over them.
+The transport owns connection progress and byte delivery. Applications can supply their own ordered byte carrier or use the existing adapters. Secure transports handle peer authentication, integrity, and encryption. [Native transports](native-transports.md)
 
-## Foundational types
+## Ownership and concurrency
 
-Zicomm modules can use `types` for fixed-width integer aliases. This shared layer sits below the protocol and ABI modules and has no Zicomm dependencies. Each domain owns its semantic types, and the ABI and wire specifications own their boundary representations.
+The host controls execution and I/O. Each mutable resource has one semantic owner, and independent sessions can run concurrently. Serialize calls that share a session, its registry, or its ingress or egress. An ownership transfer fences the previous owner and waits for conflicting uses to settle. A timeout or cancellation request alone cannot release a borrow.
 
-## Execution and ownership
+Keep the session, registry, coordinators, and frame workspaces live, stable, exclusive, and disjoint. Admit work within available capacity before retaining it. A borrowed read-only view stays valid until its owner confirms that all consumers released it. Frame settlement releases storage. Stream retirement requires terminal stream state and owner-confirmed settlement of external uses. Transport handoff and application completion are separate events.
 
-The host controls physical execution and transport I/O. Application, session, stream, codec, security, and transport authorities control their own mutable state. Work is admitted before use. Successful stream commit establishes canonical message order, and independent streams can progress concurrently.
+Outbound commit assigns canonical order within its stream. Inbound acceptance checks that order. Submission, preparation, and execution can occur at different times. The host emits whole frames in per-stream commit order and can interleave frames from independent streams. There is no global sequence.
 
-- [Ownership and lifetime](ownership.md)
-- [Concurrency and stream order](concurrency.md)
-- [Serialization boundaries](serialization-boundaries.md)
-- [Decision 0001](decisions/0001-ebu-stream-ownership.md)
+## Sessions
 
-## Binary frames
+### Storage and admission
 
-The protocol defines wire kinds and the supported version. Framing owns the canonical header and length checks. The codec writes into admitted caller storage and returns validated views of complete frames. Encoding never commits a message. The stream owner retains authority over sequence and commit. The frame receiver assembles arbitrary chunks in bounded caller storage and exposes one validated frame at a time. Its owner explicitly settles the borrowed payload before storage can be reused. Frames are neither encrypted nor authenticated. Application execution and application-level security remain future layers. See [Wire format](wire-format.md).
+Initialize with `Session.init(&storage, slots, lifetime)`, where `storage` is caller-owned `session.Storage`, `slots` is a caller-owned slice of `session.Slot`, and `lifetime` is nonzero. The session starts open with no active entries. The host grants it exclusive mutable access and keeps both allocations at fixed addresses for its lifetime. Each slot holds fixed-size metadata and backing storage for one stream. Memory is one storage object plus the supplied slots. Initialization and ID scans are linear in capacity. Handle lookup is constant time. Zero capacity is valid.
 
-## Stream authority
+Admission requires an open session, a nonzero wire ID strictly above the highest ID ever admitted during this lifetime, and a reusable slot. An active duplicate returns `DuplicateStreamId`. Any lower or equal nonactive ID returns `StreamIdNotIncreasing`, including skipped IDs and retired IDs. Failed admissions leave the high-water mark, generations, and active entries intact. New IDs are exhausted after admitting maximum `u32`. This conservative rule avoids a history table and defers negotiation and ID assignment to the host. A full registry returns `RegistryFull`. If no slot is reusable and at least one vacant slot has exhausted its generation, admission returns `GenerationExhausted`.
 
-Each stream owns separate send and receive sequence positions and an explicit lifecycle. Outbound commit assigns the sequence used in the wire header. Inbound admission verifies the sequence in a validated header. Neither operation retains payload storage. The host supplies exclusive storage and confirms settlement before closing. See [Stream lifecycle](stream-lifecycle.md).
+### Local handles and access
 
-## Session authority
+A `StreamHandle` is a value containing an address-derived session scope, a caller-supplied `u64` lifetime, a slot index, and a `u64` generation. It has no wire representation. To reuse a storage address, the host must choose a lifetime distinct from any prior lifetime there whose handles may still be presented. Live session and slot storage must stay disjoint from other live authorities. Handles from another scope or lifetime return `ForeignHandle`. Out-of-range indices return `InvalidSlot`. Vacant slots and generation mismatches return `StaleHandle`.
 
-The session admits streams into a fixed caller-provided registry. Local handles identify a session lifetime, slot, and generation. Registry operations validate identity and delegate sequence or stream lifecycle changes to the registered authority. The host confirms external settlement before retirement. See [Session lifecycle](session-lifecycle.md).
+A slot starts at generation zero. Successful admission increments the generation before publishing the handle. Retirement clears liveness before the slot can be reused, and the next admission uses a new generation. Maximum generation can be issued once. After retirement at maximum, that slot is permanently unavailable for this session lifetime.
 
-## Qualification
+| API | Authority |
+| --- | --- |
+| `state()`, `capacity()`, `active_count()` | Inspect session lifecycle and registry counts. |
+| `admit_stream(id)` | Register a stream and return a local handle. |
+| `find(id)`, `lookup(handle)` | Resolve a live wire ID to a handle or a live handle to a value snapshot of ID and stream state. |
+| `commit(handle)`, `admit_frame(handle, header)` | Revalidate the handle and delegate sequencing to the stream. Inbound headers must already be structurally valid. |
+| `begin_stream_close(handle)`, `finish_stream_close(handle)`, `fail_stream(handle)` | Coordinate stream lifecycle through the stream authority. |
+| `retire_settled(handle)` | Invalidate a closed or failed stream after owner-confirmed settlement. Open and closing streams return `StreamNotTerminal`. |
+| `begin_close()`, `finish_close()`, `fail()` | Control session lifecycle. |
 
-Correctness, serial benchmarking, and concurrent independent stress are test-layer concerns. Thread and timing primitives live in the harness. Session and stream ownership stays with the caller. See [Qualification harness](test-harness.md).
+The API returns no stream pointers or registry borrows. Each call is scoped to the session owner. A returned snapshot may outlive retirement, with no authority to access or mutate the stream. The host serializes calls to a session and its registered streams.
+
+### Lifecycle and retirement
+
+| Current | Operation | Next |
+| --- | --- | --- |
+| Open | `begin_close()` | Closing |
+| Open or Closing | `fail()` | Failed |
+| Closing | `finish_close()` with zero active entries | Closed |
+| Closing | `finish_close()` with active entries | Closing, with `StreamsRemain` |
+| Any | Other invalid lifecycle operation | Same state, with `InvalidTransition` |
+
+Closing and Failed fence registration, send commit, and receive admission. Live handles remain usable for inspection, stream lifecycle operations, and retirement. Neither transition changes a stream's own state automatically. Closed has no active entries. Failed remains terminal after explicit drain.
+
+`finish_stream_close()` confirms settlement for graceful stream closure. `retire_settled()` also requires the owner to confirm that all external uses have settled and no permitted borrow remains. These calls cannot verify transport delivery, application completion, or cancellation. Retirement makes a slot available for reuse only after invalidating its handle. Before reusing session storage, the host must retire every stream and release all session references.
+
+The registry performs no parsing, message dispatch, transport shutdown, or delivery recovery. The v1 header carries only the wire ID and stream sequence.
+
+## Streams
+
+A stream starts open with a nonzero `u32` wire ID. One authority owns two independent `u64` positions, one for send and one for receive. Each starts at zero. Each success advances only its own direction by one. Stream IDs are supplied by the host. Negotiation and ID assignment are deferred.
+
+### Zig API
+
+| Operation | Contract |
+| --- | --- |
+| `Stream.init(storage, stream_id)` | Start a new lifetime in caller-owned `stream.Storage`. Zero returns `ReservedStreamId`. |
+| `id()`, `state()` | Inspect identity and lifecycle. |
+| `next_send()`, `next_recv()` | Inspect the eligible sequence without reserving it. A terminal or closing lifecycle returns its corresponding error. |
+| `commit(stream_id)` | Assign and return the next outbound sequence for a prepared message targeting this stream. The caller supplies that sequence to the wire header. |
+| `admit(header)` | Accept metadata from a structurally validated frame when its stream ID and sequence are eligible. The stream retains no payload or header. |
+| `begin_close()`, `finish_close()`, `fail()` | Apply the lifecycle transitions below. |
+
+The host ensures exclusive mutable access, keeps storage at a stable address, and avoids copying or modifying the backing bytes while the authority is live. Storage reuse requires retirement of the prior authority and release of its references. The state contains only fixed-size scalar values and allocates no memory.
+
+### Sequence decisions
+
+An open stream checks the target ID before checking sequence. A wrong ID returns `WrongStream` without changing either position or lifecycle. The host remains responsible for routing. An inbound sequence below the expected value returns `SequenceBehind`, covering duplicates and stale arrivals. A sequence above the expected value returns `SequenceGap`. Both sequence violations fail the stream without advancing either position. There is no reorder buffer.
+
+The maximum sequence `2^64 − 1` is valid once per direction. Its successful use marks that direction exhausted. Inspection returns `SequenceExhausted` for that direction while the stream remains open. The opposite direction can continue. A subsequent attempt to commit or admit on the exhausted direction returns `SequenceExhausted` and fails the stream. The owner may close normally after the final success. No path wraps or resets either sequence.
+
+Successful commit establishes the canonical outbound position permanently. A later encoding, security, or transport failure cannot roll it back. Receive assembly and decoding establish structural validity. Ordered admission separately validates stream identity and sequence and grants no authentication or execution authority.
+
+### Stream transitions
+
+| Current | Operation or event | Next |
+| --- | --- | --- |
+| Open | Successful commit or admission | Open |
+| Open | `begin_close()` | Closing |
+| Open | `fail()`, an inbound sequence violation, or an attempt to use an exhausted direction | Failed |
+| Closing | `finish_close()` after the owner confirms settlement | Closed |
+| Closing | `fail()` | Failed |
+| Closed or Failed | Any lifecycle operation | Same state, with `InvalidTransition` |
+
+Other lifecycle operations return `InvalidTransition` without changing state. Commit and admission in Closing, Closed, and Failed return `Closing`, `Closed`, and `Failed` respectively. Rejection on lifecycle takes priority over ID and sequence checks.
+
+`finish_close()` is the owner's explicit confirmation that all previously committed or admitted uses have settled. The stream holds no work handles and cannot verify settlement independently. Failure fences new work but grants no authority to reclaim outstanding resources. Transport delivery, application completion, cancellation acknowledgments, peer close, recovery, and retransmission remain deferred.
 
 ## Trusted-input ingress
 
-`ingress.Ingress` composes incremental receive and session-checked stream admission. Its input must be trusted or already authenticated and integrity-checked by an external boundary. Structural validation establishes wire validity only. Public network ingress, peer identity, and authorization require future layers.
+`ingress.Ingress` composes incremental receive and session-checked stream admission. Its input must be trusted or already authenticated and integrity-checked by an external boundary. Structural validation establishes wire validity only. The host supplies the trust boundary and any application authorization.
 
 ```text
 trusted host chunks → incremental receive → checked stream handle
@@ -55,7 +116,7 @@ trusted host chunks → incremental receive → checked stream handle
 | Failed | Framing, lookup, or admission failure records an error and fences further input. |
 | Ended | `finish` at an empty receive boundary closes input. Subsequent calls to `finish` succeed. |
 
-The host initializes the coordinator with `Ingress.init(&storage, session, payload_storage)`. The frame receiver and one pending descriptor are inside the caller's coordinator storage. No allocation or queue is needed. `feed` returns the consumed prefix and an event. Pending and Accepted consume zero on subsequent feeds, so the host saves the original suffix and reoffers it after settlement. Only acceptance advances sequencing. Reserve consumer capacity before calling it. Successful admission returns the view synchronously without a callback or another fallible step.
+Keep input disjoint from ingress storage and preserve the captured stream registration through pending acceptance and any accepted external uses. The host initializes the coordinator with `Ingress.init(&storage, session, payload_storage)`. The frame receiver and one pending descriptor are inside the caller's coordinator storage. No allocation or queue is needed. `feed` returns the consumed prefix and an event. Pending and Accepted consume zero on subsequent feeds, so the host saves the original suffix and reoffers it after settlement. Only acceptance advances sequencing. Reserve consumer capacity before calling it. Successful admission returns the view synchronously without a callback or another fallible step.
 
 `finish` returns `FramePending` in both Pending and Accepted without changing state. The host accepts and settles outstanding work, feeds any remaining bytes, and retries EOF. EOF on partial input reports receiver truncation and records failure. EOF never settles a borrow.
 
@@ -63,7 +124,7 @@ Malformed framing fails the underlying receiver and coordinator. An unknown ID r
 
 ## Ordered outbound egress
 
-`egress.Egress` owns one caller-provided output buffer. `prepare(handle, kind, flags, payload)` validates the live handle, raw kind, flags, length, capacity, and codec overlap rules. It stages an unpublished header and one payload copy. A failed preparation leaves the buffer and sequence untouched. The producer can release or reuse its source payload as soon as the call returns.
+`egress.Egress` gets exclusive mutable access to one caller-provided output buffer. Keep the session and captured stream registration live through commitment and settlement. `prepare(handle, kind, flags, payload)` validates the live handle, raw kind, flags, length, capacity, and codec overlap rules. It stages an unpublished header and one payload copy. A failed preparation leaves the buffer and sequence untouched. The producer can release or reuse its source payload as soon as the call returns.
 
 | State | Operation | Outcome |
 | --- | --- | --- |
@@ -109,23 +170,20 @@ The host owns both cursors. `WriteCursor.step` sends the remaining suffix, advan
 
 `ReadCursor.fill` refuses to overwrite an unread suffix. The owner passes `remaining()` to ingress and calls `consume(fed.consumed)` with the exact reported prefix. If ingress is pending or accepted, the owner pauses further reads even when the cursor is empty. On orderly EOF, finish ingress only after buffered bytes and outstanding frames are settled. On permanent failure, stop feeding new bytes and treat the connection as failed. Preserve existing borrows until their readers release them. An I/O error does not become a clean ingress EOF or erase an outbound delivery obligation.
 
-### Candidate transport compatibility
+### Carrier mapping
 
-These are compatibility mappings. See the current implementation and platform status. [Native transports](native-transports.md)
-
-| Underlying protocol | Candidate mapping | Directional shutdown and security |
-| --- | --- | --- |
-| TCP | One connection's ordered byte stream | Independent send shutdown is available. Plain TCP needs an external trust and integrity boundary. [RFC 9293](https://www.rfc-editor.org/rfc/rfc9293.html) |
-| TLS over TCP | One authenticated TLS connection's application-data byte stream | Map the TLS closure rules and verify the configured peer identity. [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446.html) |
-| QUIC reliable streams | One bidirectional native stream per Zicomm session | Stream FIN and reset have distinct outcomes. Verify the configured peer identity. [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000.html) |
-| WebSocket | Flatten ordered binary message payloads under an agreed mapping | Connection closure can make write half-close unsupported. Security depends on the underlying connection and deployment configuration. [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455.html) |
-| HTTP/2 stream bodies | One exchange whose request and response permit streaming in both directions | Map END_STREAM and reset explicitly. Full-duplex exposure depends on the API and intermediary behavior. [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html) |
-| Named pipes | A duplex byte-mode pipe or an adapter that explicitly flattens message mode | Platform semantics determine half-close and access control. [Win32 pipe modes](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-type-read-and-wait-modes) |
-
-Native QUIC and HTTP/2 streams are distinct from Zicomm logical streams. Mapping a logical stream to a native transport stream would require negotiation, lifecycle, and ordering rules. Datagram transports need an added reliable ordering layer. Ingress still requires trusted or externally authenticated and integrity-checked bytes. A transport name alone establishes no security property.
+Each session uses one ordered byte carrier. Native HTTP/2 stream IDs stay separate from Zicomm logical stream IDs. WebSocket binary messages contribute bytes to the carrier in order, regardless of message boundaries. See the [adapter and platform matrix](native-transports.md#capabilities-and-qualification-status).
 
 The in-memory reference uses two caller-owned bounded rings and copies accepted prefixes. It supports fixed per-call limits, initial blocked calls, and read or write byte budgets that fail the link on the next nonempty operation after the budget is exhausted. Orderly write shutdown and close permit accepted outbound bytes to drain to EOF in this reference. The memory adapter borrows both rings exclusively and requires disjoint callback buffers. It models no network latency, buffering guarantees from real adapters, or background execution.
 
-The optional [HTTP/2 adapter](http2.md) tunnels one session through one CONNECT stream over verified TLS. Native HTTP/2 DATA boundaries and stream identifiers stay within the adapter. The host drives progress and returns receive credit after the corresponding ingress bytes settle.
+## Zig module boundaries
 
-The optional [WebSocket adapter](websocket.md) presents the ordered bytes of binary messages to Zicomm. The host owns the libwebsockets service turn. Endpoint admission fixes the path and subprotocol, and WSS gates readiness on mutually verified TLS 1.3.
+| Layer | Responsibility |
+| --- | --- |
+| `types`, `protocol` | Fixed-width integer aliases, wire versions, and message kinds. Aliases preserve Zig type identity. |
+| `frame`, `codec` | Canonical header validation, incremental assembly, and complete-frame encoding and decoding. |
+| `stream`, `session` | Directional sequences, stream lifecycle, and generation-checked registration. |
+| `ingress`, `egress` | Compose frame operations with session authority and explicit settlement. |
+| `transport` | Ordered byte I/O and cursors. Optional native engines implement this contract. |
+
+Framing and the codec are independent of session state and networking. The public C ABI wraps the core and keeps internal representations private. Use conventional Zig type casing and `snake_case` for functions and local names. Keep identifiers, counts, and flags scoped to their owning domain. [Wire format](wire-format.md) · [C ABI](abi.md)

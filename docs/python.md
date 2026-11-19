@@ -74,7 +74,7 @@ finally:
 
 Each session owns aligned backing and bounded bookkeeping for registered streams. A session-local mutex serializes its C ABI operations, including operations on child streams. Callers can use a session from different Python threads without a transfer API. Independent sessions have separate locks. Python object creation and exception handling occur outside the mutex.
 
-Both CPython 3.15.0 runtimes passed the Linux x86_64 tests. The Zicomm arm64 macOS library cross-build passed, with macOS extension compilation and execution unverified. Python transport drivers, packaging and subinterpreter support are outside this pass. See the [native ABI guide](abi.md) for the host trust boundary and transport ownership contracts.
+Both CPython 3.15.0 runtimes passed the Linux x86_64 tests. The Zicomm arm64 macOS library cross-build passed, with macOS extension compilation and execution unverified. Subinterpreter support is unqualified. See the [native ABI guide](abi.md) for the host trust boundary and transport ownership contracts.
 
 ## Trusted loopback TCP
 
@@ -104,7 +104,7 @@ Socket writes settle only after the kernel accepts the entire committed frame. A
 
 On the Linux x86_64 qualification host, a capacity-one endpoint used **131,824 bytes** of C-side storage, including session, registry and both frame workspaces. Python retains at most a 16 KiB socket chunk and a single 65,560-byte outbound copy. The receive method returns one Python-owned payload of at most 64 KiB. Allocation overhead, socket buffers and payloads retained by the application add to process memory. The extension handles all framing, sequencing, admission and settlement through ABI 1.0.0.
 
-Both CPython 3.15.0 runtimes passed the networking suite on Linux. The GIL stayed disabled on the free-threaded runtime. Native macOS networking remains unverified. See the [benchmark results and methodology](performance.md#pass-20-python-loopback).
+Both CPython 3.15.0 runtimes passed the networking suite on Linux. The GIL stayed disabled on the free-threaded runtime. Native macOS networking remains unverified. See the [benchmark results and methodology](performance.md#python-tcp-scaling-and-backpressure).
 
 ## Authenticated TLS 1.3
 

@@ -1,6 +1,6 @@
 # Native transports
 
-Pass 14 implements and qualifies Linux TCP, filesystem Unix-domain stream sockets, and mutually authenticated TLS 1.3 over TCP. The ports and paths used in qualification are local. Pass 15 adds Linux [HTTP/2 over mutually authenticated TLS](http2.md). Pass 16 qualifies Linux [WebSocket and WSS](websocket.md), with macOS execution unverified. QUIC remains deferred. Windows is outside the current target scope.
+The optional Zig adapters carry Zicomm over Linux TCP, Unix-domain sockets, mutual TLS 1.3, HTTP/2 CONNECT, WebSocket, and WSS. Linux is the native qualification platform. The WebSocket module targets macOS as well, with native execution unverified. Python uses its own standard-library networking layer. [Python integration](python.md)
 
 ## Build selection
 
@@ -28,11 +28,9 @@ Ordered, reliable, duplex byte delivery is required for every adopted adapter. A
 | Unix IPC | Linux filesystem Unix stream socket, native connection and permission checks qualified | Same native stream operations and independent send shutdown | Unverified. Establish filesystem permissions and verify peer credentials if required before admitting ingress. |
 | TLS | Linux OpenSSL 3.5.5 vendor build, real mutually authenticated TLS 1.3 qualified | Bounded staged nonblocking steps, explicit ciphertext drain, close-notify vs truncation | Both roles verify the configured DNS certificate identity and trust chain. One TLS byte stream per session. [OpenSSL nonblocking guide](https://docs.openssl.org/3.5/man7/ossl-guide-tls-client-non-block/) |
 | QUIC | Deferred. MsQuic v2.6.4 evaluated, local SDK absent | Callback-driven send release, receive credit, more than one native stream available | One native bidirectional stream per session when qualified. OpenSSL 3.5 QUIC is an established alternative, but its event and release integration is also unqualified. [MsQuic stream ownership](https://microsoft.github.io/msquic/msquicdocs/docs/Streams.html) · [OpenSSL 3.5 QUIC](https://openssl-library.org/post/2025-04-08-openssl-35-final-release/) |
-| WebSocket | Linux real WS and WSS qualification. macOS target enabled with runtime unverified. | Callback-serviced bounded staging, exact partial progress, full-connection close | Binary payload mapping, exact endpoint and subprotocol, mutual TLS 1.3 for WSS. [WebSocket integration](websocket.md) |
+| WebSocket | Linux real WS and WSS qualification. macOS target enabled with runtime unverified. | Callback-serviced bounded staging, exact partial progress, full-connection close | Binary payload mapping, exact endpoint and subprotocol, mutual TLS 1.3 for WSS. [WebSocket integration](#websocket-and-wss) |
 | HTTP/2 | Linux implementation and native loopback qualification | Partial DATA exchange, flow control and END_STREAM | Mutually verified TLS with ALPN and one CONNECT stream per session |
-| Memory | Pass 13 reference retained and natively tested | Bounded, synchronous, caller-owned rings | Explicit trusted fixture. |
-
-MsQuic is an MIT-licensed active project supporting Windows and Linux. Teardown and cancellation must preserve its buffer ownership through matching send completion. Wrapping `StreamSend` directly as synchronous acceptance of the caller's buffer would violate `Ops`. nghttp2 is MIT licensed and actively releases security fixes. Libwebsockets is primarily MIT licensed with component-specific notices and offers Linux and Windows builds. Only the optional HTTP/2 artifact adds an nghttp2 link dependency. A released version and target build alone cannot establish event admission, thread ownership, or interoperability. [MsQuic execution model](https://microsoft.github.io/msquic/msquicdocs/docs/Execution.html) · [nghttp2 security process](https://github.com/nghttp2/nghttp2/security) · [libwebsockets license](https://github.com/warmcat/libwebsockets/blob/main/LICENSE)
+| Memory | Bounded in-memory reference, natively tested | Bounded, synchronous, caller-owned rings | Explicit trusted fixture. |
 
 ## Ownership and host scheduling
 
@@ -46,12 +44,21 @@ Per connection the TLS wrapper reserves two 16 KiB plaintext staging areas and c
 
 The memory cursor, session, and stream contracts are unchanged. One Zicomm session uses one transport byte stream. The native HTTP/2 stream has its own identity. A future QUIC integration will also use a separate carrier stream identity. A future callback bridge must transfer or copy into bounded adapter-owned storage before reporting synchronous acceptance, and hold every native borrow until the engine explicitly releases it.
 
-## Pass 15 dependency evaluation
 
-| Engine | Candidate and provenance | Integration status |
-| --- | --- | --- |
-| HTTP/2 | Ubuntu nghttp2 1.68.0-2ubuntu0.2 and OpenSSL 3.5.5-1ubuntu3.7 | Implemented and tested over real Linux loopback using one CONNECT stream per session. See [HTTP/2](http2.md). |
-| QUIC | Microsoft MsQuic v2.6.4 candidate (MIT) | Deferred. The configured package sources supplied no MsQuic SDK. A supported native SDK/build, peer verification, and tests that fence SEND_COMPLETE, received data and final callbacks are still needed. |
-| WebSocket | Ubuntu libwebsockets 4.3.5-3ubuntu1.1 (MIT with linking exception) | Linux WS and WSS qualified in Pass 16. See [WebSocket](websocket.md). |
+## HTTP/2 CONNECT
 
-The [MsQuic stream contract](https://microsoft.github.io/msquic/msquicdocs/docs/Streams.html) requires asynchronous ownership and completion tracking. The [libwebsockets write contract](https://libwebsockets.org/lws-api-doc-main/html/lws-write_8h.html) requires writable callbacks and library-specific buffer headroom. Neither engine is linked by the build.
+Select `-Dhttp2=true` and import `zicomm_http2`. Install nghttp2 development headers with `mem_send2` and `mem_recv2`, the `libnghttp2` pkg-config entry, and the OpenSSL headers described above. Linux qualification used nghttp2 1.68.0 and OpenSSL 3.5.5.
+
+Establish native TLS with `require_h2 = true`, verify the configured peer, and authorize it for the endpoint before adoption. `Tunnel.init` takes TLS ownership on success. The server matches the CONNECT authority exactly and accepts one CONNECT stream for the session. Drive `Tunnel.step` under one host owner and bind the adapter only after readiness. The request and response DATA directions progress independently.
+
+The driver stages up to 16 KiB of writes and budgets 128 KiB for unread and delivered-but-uncredited receive bytes. Preserve unread suffixes and withhold `Tunnel.credit` for pending or accepted frames until settlement. Credit the exact framed byte count. Drive `shutdown_write` until staged output drains and END_STREAM is sent. Peer END_STREAM becomes EOF after buffered input drains. Reset, GOAWAY, and premature lower-stream termination are terminal. Handle outstanding committed egress explicitly on failure. Direct Linux loopback is qualified. Intermediaries and external HTTP/2 stacks remain unverified.
+
+## WebSocket and WSS
+
+Select `-Dwebsocket=true` and import `zicomm_websocket`. The build needs libwebsockets with built-in polling, client and server roles, HTTP/1.1, WebSocket, and OpenSSL, plus pkg-config entries for `libwebsockets`, `ssl`, and `crypto`. Linux qualification used libwebsockets 4.3.5. On macOS, use an OpenSSL-backed libwebsockets build, `pkgconf`, and a native SDK. Native macOS execution is unverified.
+
+The listener binds IPv4 loopback and accepts one connection per listener lifetime. Plain WS is limited to trusted IPv4 loopback. WSS requires TLS 1.3, explicit trust anchors, and mutual verification of configured peer DNS SANs. The listener checks the configured path (default `/zicomm`) and both roles require `zicomm.v1`. Binary payloads form an ordered byte stream across messages and continuation fragments. Text fails the connection.
+
+One host owner drives `step`, binds the adapter once ready, and keeps connection storage and configuration strings live through destruction. Each direction has one 4 KiB staging slot. On write backpressure, retry the same prefix until library writable confirmation and buffer drain report progress. On receive, credit bytes copied into incomplete assembly and withhold credit for a pending or accepted frame until settlement. This lets frames larger than one staging slot progress. Library and kernel buffering are separate.
+
+Close is connection-wide. Drain receive credit and write progress before `begin_close`, then keep servicing the connection. A peer close becomes EOF after input drains. An unexpected termination is a failure. Local completion is reported as `WebSocketLocalClose`, and this adapter exposes no separate TLS close-notify result. Use `deinit` before binding and `Adapter.close` afterward.

@@ -1,49 +1,43 @@
 # Zicomm
 
-Zicomm is a Zig project for a planned transport-agnostic, binary, encrypted communication protocol for AI agents and other applications. The Zig library encodes and decodes complete binary frames and assembles frames incrementally in caller-provided storage. It also enforces independent send and receive ordering for each logical stream and manages stream lifetimes in a bounded session registry. The inbound coordinator provides explicit acceptance and settlement over a bounded receiver. Outbound egress stages and explicitly commits frames before lending immutable bytes for host handoff. A transport adapter contract and bounded in-memory reference link qualify ordered byte delivery and partial I/O. Feed it only trusted bytes or input already authenticated and integrity-checked by an external boundary.
+## Install with uv
 
-## Build
-
-Use Zig 0.16.0. The default build has no third-party dependencies. Linux is the native qualification platform, and macOS is a portability target for WebSocket. Windows is outside the current target scope.
+From the repository root, with [uv](https://docs.astral.sh/uv/), Zig **0.16.0** on PATH, and a C11 toolchain:
 
 ```sh
-zig build
-zig build test
+uv sync --python 3.15t
+uv run python -c 'import zicomm'
 ```
 
-Both commands compile and execute the same baseline suite using one test artifact and configuration. The suite covers module imports, public type contracts, exact wire vectors, round trips, receive chunk boundaries, ingress backpressure and settlement, stream ordering, session lifecycle and handle reuse, bounds, and malformed inputs.
+Use `--python 3.15` for conventional CPython. To install into an existing uv environment, run `uv pip install .`. uv builds the native extension automatically. A compatible prebuilt wheel includes the Zig core and installs without Zig or a separate Zicomm library. Linux x86_64 is qualified. Native macOS arm64 execution remains unverified. [Installation and wheel compatibility](docs/python.md#install-with-uv)
 
-## Design
+## What Zicomm does
 
-- [Transport adapter contract](docs/architecture.md#transport-adapter-contract)
-- [Ordered outbound egress](docs/architecture.md#ordered-outbound-egress)
-- [Trusted-input ingress](docs/architecture.md#trusted-input-ingress)
-- [Session lifecycle](docs/session-lifecycle.md)
-- [Stream lifecycle](docs/stream-lifecycle.md)
+Zicomm is a transport-independent binary communication library for applications and agents. It frames binary payloads, multiplexes logical streams over one ordered byte connection, and enforces independent sequence order in each direction of each stream. The Zig core uses bounded session and frame storage with explicit admission and settlement.
+
+- **Python** provides synchronous and asyncio connections using the same native engine. Use plaintext TCP with trusted loopback peers and mutually authenticated TLS 1.3 for authenticated connections.
+- **Zig and C** expose the protocol core separately from transport I/O. Optional Zig adapters provide TCP, Unix-domain sockets, TLS, HTTP/2, WebSocket, and WSS.
+- **Streaming** uses frames with up to 64 KiB of payload. Send additional frames to transfer larger data incrementally.
+
+TLS authenticates transport peers. The host controls application authorization and scheduling.
+
+## Try framing
+
+```python
+import zicomm
+
+frame = zicomm.encode(stream_id=1, sequence=0, payload=b"hello")
+assert zicomm.decode(frame)["payload"] == b"hello"
+```
+
+For network exchange, see the [Python client and server examples](docs/python.md#trusted-loopback-tcp) and [mutual TLS setup](docs/python.md#authenticated-tls-13).
+
+## Documentation
+
+- [Python integration](docs/python.md)
+- [Architecture and protocol layers](docs/architecture.md)
 - [Wire format](docs/wire-format.md)
-- [Architecture](docs/architecture.md)
-- [Module boundaries](docs/module-boundaries.md)
-- [Foundational types](docs/types.md)
-- [ABI](docs/abi.md)
-- [Roadmap](docs/roadmap.md)
-
-## Performance and stress
-
-```sh
-zig build bench -Doptimize=ReleaseFast
-zig build stress -Doptimize=ReleaseFast
-```
-
-Optional qualification runs separately from the correctness suite. The benchmark is serial. Stress runs independent fixtures on up to sixteen joined workers. See the [harness commands](docs/test-harness.md) and [performance methodology](docs/performance.md).
-
-Use `-- --json` for raw samples and `-- --extended` for longer measurements. Stress supports readiness and workload controls for comparing scheduling and harness overhead.
-
-Linux TCP, Unix-domain stream sockets, and mutually authenticated TLS 1.3 are optional. Enable native socket qualification with `-Dnative=true` and OpenSSL qualification with `-Dtls=true`. The default build retains the bounded memory reference. See the [native transport setup and qualification matrix](docs/native-transports.md).
-
-On Linux, `-Dhttp2=true` selects the optional nghttp2 CONNECT adapter over mutually authenticated TLS. See [HTTP/2 setup and ownership](docs/http2.md) and the [native transport capability matrix](docs/native-transports.md).
-
-On Linux and macOS, `-Dwebsocket=true` selects the optional libwebsockets adapter for trusted loopback WS and mutually authenticated WSS. See [WebSocket setup, security and qualification](docs/websocket.md).
-
-Install the static library, shared library and C11/C++ public header with `zig build native-library`. See the [native library integration guide](docs/abi.md) for linking and ownership, and run `zig build abi-test` to qualify the installed artifacts.
-
-CPython 3.15 users can run `uv sync --python 3.15t` from the repository root to build and install the extension. See the [Python installation and ownership guide](docs/python.md).
+- [Native C ABI](docs/abi.md)
+- [Native transports](docs/native-transports.md)
+- [Testing and performance](docs/test-harness.md)
+- [Complete documentation index](docs/README.md)

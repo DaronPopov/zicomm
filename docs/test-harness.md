@@ -38,41 +38,14 @@ zig build stress -Doptimize=ReleaseFast -- --work wire --payload 65536 --cycles 
 
 Stress accepts `--work pipeline|startup|integer|memory|wire|ingress|egress|transport`. The default pipeline is the full independent correctness workload. Startup dispatches one no-work completion per worker. Integer updates one local accumulator and memory updates a 64 KiB private array. Wire encodes, decodes, assembles, verifies, and settles one frame per iteration, with payloads from 1 through 65,536 bytes. Use `--ready` to wait for explicit worker readiness before releasing the common event. Readiness is an experimental control. The host waits for readiness only after successful creation of all requested workers, so the partial-spawn cleanup path releases and joins the started prefix without waiting for missing workers.
 
-## Ingress qualification
+## Coverage and native adapters
 
-Correctness tests include all two-chunk splits of a fixture, settlement and generation boundaries, and seeded schedules with three interleaved streams and varying readiness and settlement delays. A failing seeded schedule prints its seed.
-
-The serial suite includes complete, 17-byte fragmented, bytewise, coalesced interleaved, and backpressure ingress workloads. Stress can run ingress with one independently owned coordinator and session per worker.
+The core suite covers wire golden vectors, every two-chunk split of an ingress fixture, seeded schedules across independent streams, preparation and commitment failure paths, and partial I/O through bounded memory links. The serial harness measures individual phases and complete exchanges. Stress selects the corresponding independent workload with `--work ingress`, `--work egress`, or `--work transport`.
 
 ```sh
-zig build bench -Doptimize=ReleaseFast -- --json
-zig build stress -Doptimize=ReleaseFast -- --work ingress --json
+zig build test -Dnative=true -Dtls=true -Dhttp2=true -Dwebsocket=true
+zig build native-bench -Dnative=true -Dtls=true -Doptimize=ReleaseFast -j1
+zig build abi-test
 ```
 
-## Egress qualification
-
-Correctness tests cover preparation atomicity, stream and session lifecycle errors, committed-view stability, partial writes, seeded schedules, and round trips through separate sending and receiving sessions. The serial benchmark measures isolated phases, complete production, and fragmented in-memory round trips. Egress stress uses a distinct sender and receiver per worker and checks sequence, payload, and checksum.
-
-```sh
-zig build bench -Doptimize=ReleaseFast -- --json
-zig build stress -Doptimize=ReleaseFast -- --work egress --extended --json
-```
-
-## Transport qualification
-
-Correctness uses bounded memory links to exercise duplex ordering, wraparound, one-byte I/O, coalesced reads, retained suffixes, half-close, injected failures, and explicit egress failure. Seeded schedules vary write and read limits across independently registered streams.
-
-Serial workloads time raw reference adapter copies, partial I/O, full in-memory frame exchanges, and backpressure probes. Each stress worker owns a separate reference link and sender and receiver sessions. This is in-memory transport qualification.
-
-```sh
-zig build bench -Doptimize=ReleaseFast -- --json
-zig build stress -Doptimize=ReleaseFast -- --work transport --extended --json
-```
-
-## Native transports
-
-Use `zig build native-test -Dnative=true -Dtls=true` for real Linux TCP, filesystem IPC, and TLS 1.3 qualification. Use the same options with `zig build test` to include the baseline suite. Native tests use loopback or restricted temporary paths and generate local test credentials. The `native-bench` step uses independent serial processes. Run it with `-Doptimize=ReleaseFast -j1` to avoid concurrent benchmark runs. The ordinary `bench` and `stress` steps continue to exercise the existing in-memory workloads. See [Native transports](native-transports.md).
-
-Pass 15 adds `zig build native-test -Dhttp2=true` and `zig build native-bench -Dhttp2=true -Doptimize=ReleaseFast -j1`. The fixture drives two independently authenticated endpoints over loopback. It exercises CONNECT, frame sequencing, flow-control credit exhaustion and resumption, directional END_STREAM, stream reset, premature TCP closure, and endpoint or TLS identity rejection. Certificate generation is shared by TLS and HTTP/2 suites in a combined build.
-
-Pass 16 adds `zig build native-test -Dwebsocket=true` and the matching `native-bench` selector. It uses actual libwebsockets client and server contexts, a loopback listener and ephemeral certificates for WSS. The same build certificate step supports the TLS, HTTP/2 and WSS suites. See [WebSocket qualification](websocket.md).
+Use `native-test` to run only the selected native suites. Native tests use loopback or restricted temporary paths and generate ephemeral certificates. Use `-j1` so native benchmarks run serially. The core `bench` and `stress` commands measure in-memory workloads. See [native dependencies](native-transports.md) and [Python qualification](python.md#install-with-uv).
