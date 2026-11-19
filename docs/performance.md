@@ -275,3 +275,18 @@ The ABI benchmark measured 64-byte payloads on Linux x86_64 with Zig 0.16.0. Eac
 | Shared C ABI ingress/egress | 576.5 (566.2–589.3) | 39.3 (38.4–40.5) |
 
 The comparison includes shared-library calls, argument and result translation, and the ABI's lifecycle checks. The native surface adds no payload copies to the existing encode and pipeline operations. ReleaseFast direct calls can inline. These batch measurements do not isolate calling convention overhead from optimization or validation.
+
+### Pass 18 CPython boundary
+
+Linux x86_64, Intel Core i7-11700, CPython 3.15.0, Zig 0.16.0 ReleaseFast archive and the same abi3t extension on both runtimes. Five samples used 50,000 calls per thread after warmup. Encode and decode include Python call and result construction. Session initialization includes explicit close. Each threaded iteration creates a session, opens and retires one stream, and closes the session.
+
+| Workload | Free-threaded median (min–max) | Conventional median (min–max) |
+| --- | ---: | ---: |
+| Encode 64 B, ns/op | 97.9 (96.2–98.7) | 93.1 (90.1–94.7) |
+| Decode 64 B, ns/op | 327.0 (323.6–332.4) | 296.7 (293.3–297.7) |
+| Session(8) init and close, ns/op | 222.6 (220.2–225.3) | 215.5 (213.2–221.8) |
+| One thread, sessions/s | 3,107,044 (3,013,200–3,127,508) | 3,232,663 (3,203,948–3,281,023) |
+| Two threads, sessions/s | 5,170,619 (5,008,553–5,316,051) | 3,130,928 (3,067,094–3,161,445) |
+| Four threads, sessions/s | 8,803,111 (8,173,843–8,856,143) | 3,197,913 (3,106,551–3,221,672) |
+
+Free-threaded four-worker throughput was 2.83× the one-worker result. The measurements include Python allocation and thread execution costs.

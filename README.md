@@ -45,3 +45,5 @@ On Linux, `-Dhttp2=true` selects the optional nghttp2 CONNECT adapter over mutua
 On Linux and macOS, `-Dwebsocket=true` selects the optional libwebsockets adapter for trusted loopback WS and mutually authenticated WSS. See [WebSocket setup, security and qualification](docs/websocket.md).
 
 Install the static library, shared library and C11/C++ public header with `zig build native-library`. See the [native library integration guide](docs/abi.md) for linking and ownership, and run `zig build abi-test` to qualify the installed artifacts.
+
+CPython 3.15 users can build the optional native extension against the installed C ABI. See the [Python build and ownership guide](docs/python.md).
