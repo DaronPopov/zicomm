@@ -105,3 +105,54 @@ Socket writes settle only after the kernel accepts the entire committed frame. A
 On the Linux x86_64 qualification host, a capacity-one endpoint used **131,824 bytes** of C-side storage, including session, registry and both frame workspaces. Python retains at most a 16 KiB socket chunk and a single 65,560-byte outbound copy. The receive method returns one Python-owned payload of at most 64 KiB. Allocation overhead, socket buffers and payloads retained by the application add to process memory. The extension handles all framing, sequencing, admission and settlement through ABI 1.0.0.
 
 Both CPython 3.15.0 runtimes passed the networking suite on Linux. The GIL stayed disabled on the free-threaded runtime. Native macOS networking remains unverified. See the [benchmark results and methodology](performance.md#pass-20-python-loopback).
+
+## Authenticated TLS 1.3
+
+TLS uses CPython's standard-library `ssl` provider. The wheel adds no TLS library dependency of its own. The interpreter still needs a TLS 1.3-capable provider, such as the OpenSSL bundled with the qualified CPython builds. The OpenSSL 3.5 CLI is used only to generate ephemeral test certificates.
+
+Configure a role-specific context with `CERT_REQUIRED`, an explicitly loaded deployment CA, and minimum and maximum versions set to TLS 1.3. Clients require hostname verification through the certificate subject alternative name (SAN). Load the endpoint certificate and private key into each context. The server verifies a client certificate during the initial TLS handshake.
+
+```python
+import socket
+import ssl
+import zicomm
+
+def tls_context(server, certificate, key, ca_file):
+    context = ssl.SSLContext(
+        ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT
+    )
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.hostname_checks_common_name = False
+    context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
+    context.load_verify_locations(cafile=ca_file)
+    context.load_cert_chain(certificate, key)
+    return context
+
+client = tls_context(False, "client.pem", "client-key.pem", "ca.pem")
+with zicomm.connect_tls("agent.example.com", 9443, ssl_context=client) as conn:
+    print(conn.peer_identity.fingerprint_sha256)
+    stream = conn.open_stream()
+    stream.send(b"hello")
+    reply = stream.recv()
+```
+
+The peer accepts TCP with the standard library and passes the connected socket to Zicomm. For example, the synchronous server can echo one frame:
+
+```python
+server = tls_context(True, "server.pem", "server-key.pem", "ca.pem")
+with socket.create_server(("127.0.0.1", 9443)) as listener:
+    raw, _ = listener.accept()
+    with raw, zicomm.adopt_tls_socket(raw, ssl_context=server) as conn:
+        stream = conn.open_stream()
+        stream.send(stream.recv())
+```
+
+With asyncio, enter `async with zicomm.connect_tls_async(..., ssl_context=client)`. On the server, use `loop.sock_accept` on a nonblocking listener and enter `async with await zicomm.adopt_tls_socket_async(raw, ssl_context=server)` with the accepted socket nonblocking. Await stream operations as with plaintext. Both peers still register streams explicitly. The plaintext functions remain restricted to trusted loopback.
+
+`PeerIdentity` is an immutable snapshot of the locally verified certificate's SHA-256 fingerprint and SANs, TLS version, and cipher. It carries no application authorization. Configure and replace contexts outside active connections. Use a new context for future connections after certificate or trust rotation. Zicomm checks visible context policy and the negotiated connection, including the presence of loaded CA certificates. CPython cannot inspect the configured local certificate or distinguish which source supplied loaded trust anchors. The caller supplies both intentionally and keeps the context configuration unchanged during use. TLS 1.3 does not give a client a positive acknowledgement that the remote server requested or accepted its certificate before the client's handshake returns. Both peers must enforce the mutual policy. The server allocates no native session on authentication failure. Client-side alerts can arrive during the next I/O operation. [Python SSL contexts and certificate validation](https://docs.python.org/3.15/library/ssl.html)
+
+TCP connection and TLS handshake timeouts default to 10 seconds, and graceful shutdown to 5 seconds. All are configurable and finite. The synchronous connection timeout applies per address attempt and leaves OS DNS resolution outside the socket timeout. Asyncio applies one connection timeout to resolution and TCP connection and a separate timeout to the TLS handshake. Asyncio context exit performs graceful TLS shutdown on normal completion. Its immediate `close()` aborts the transport. The synchronous form waits for TLS shutdown on normal close. Both reject a bare TCP EOF as a clean TLS shutdown.
+
+Synchronous writes handle partial TLS acceptance. Asyncio writes one committed frame, then waits for `drain()` with a near-zero TLS transport watermark. Settlement means local handoff through the transport. The TLS backend or kernel may still own ciphertext, and the peer application has supplied no acknowledgement. An ambiguous, failed, or cancelled post-commit write closes the transport and explicitly fails the native obligation. Receive cancellation also closes the connection. The native frame window is unchanged. Asyncio adds a flow-controlled stream reader. Its threshold can be exceeded by a delivery callback, and TLS and socket memory have separate buffering. [Asyncio stream flow control](https://docs.python.org/3.15/library/asyncio-stream.html)
+
+Both CPython 3.15.0 Linux builds were qualified. The macOS arm64 Zig core cross-built and native TLS execution remains unverified.

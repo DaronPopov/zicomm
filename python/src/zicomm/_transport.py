@@ -69,9 +69,12 @@ class _Connection:
             self._chunk = b""
             self._pending = None
             try:
-                self._socket.close()
+                self._close_transport()
             finally:
                 self._session.close()
+
+    def _close_transport(self):
+        self._socket.close()
 
     def close(self):
         """Close the socket and release all native protocol state."""

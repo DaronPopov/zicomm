@@ -129,7 +129,12 @@ async def read_exact_async(loop, sock, size):
     return data
 
 
-def threaded_sample(count, payload, frames, family, capacity=1):
+def handshake_time(conn):
+    channel = getattr(conn, "_channel", conn._socket)
+    return getattr(channel, "handshake_seconds", None)
+
+
+def threaded_sample(count, payload, frames, family, capacity=1, tls=None):
     streaming = family == "stream"
     expected = compute(payload) if family == "mixed" else None
     started, finished = [], []
@@ -174,7 +179,7 @@ def threaded_sample(count, payload, frames, family, capacity=1):
                             send(payload)
                         else:
                             latencies.append(perf_counter() - stamp)
-                result.set_result((latencies, perf_counter() - began, conn._native_bytes))
+                result.set_result((latencies, perf_counter() - began, conn._native_bytes, handshake_time(conn)))
                 finish.wait()
         except BaseException as exc:
             if not result.done():
@@ -193,12 +198,22 @@ def threaded_sample(count, payload, frames, family, capacity=1):
         address.settimeout(30)
         host, port = address.getsockname()
         try:
+            def client():
+                if tls is not None:
+                    return zicomm.connect_tls(host, port, ssl_context=tls[1], capacity=capacity)
+                return zicomm.connect(host, port, capacity=capacity, timeout=30)
+
+            def adopt(sock):
+                if tls is not None:
+                    return zicomm.adopt_tls_socket(sock, ssl_context=tls[0], capacity=capacity)
+                return zicomm.adopt_socket(sock, capacity=capacity)
+
             for _ in range(count):
-                spawn(lambda: zicomm.connect(host, port, capacity=capacity, timeout=30), True)
+                spawn(client, True)
             for _ in range(count):
                 sock, _ = address.accept()
                 sock.settimeout(30)
-                spawn(lambda sock=sock: zicomm.adopt_socket(sock, capacity=capacity), False)
+                spawn(lambda sock=sock: adopt(sock), False)
             start.wait()
             finish.wait()
         except BaseException:
@@ -212,7 +227,7 @@ def threaded_sample(count, payload, frames, family, capacity=1):
             [result.result() for _, result in results])
 
 
-async def asynchronous_sample(count, payload, frames, family, capacity=1):
+async def asynchronous_sample(count, payload, frames, family, capacity=1, tls=None):
     streaming = family == "stream"
     expected = compute(payload) if family == "mixed" else None
     loop = asyncio.get_running_loop()
@@ -257,12 +272,14 @@ async def asynchronous_sample(count, payload, frames, family, capacity=1):
                         await send(payload)
                     else:
                         latencies.append(perf_counter() - stamp)
-            done.put_nowait((latencies, perf_counter() - began, conn._native_bytes))
+            done.put_nowait((latencies, perf_counter() - began, conn._native_bytes, handshake_time(conn)))
 
     async def server_endpoint(sock):
         with sock:
             sock.setblocking(False)
-            await actor(zicomm.adopt_socket_async(sock, capacity=capacity), False)
+            conn = (await zicomm.adopt_tls_socket_async(sock, ssl_context=tls[0], capacity=capacity)
+                    if tls is not None else zicomm.adopt_socket_async(sock, capacity=capacity))
+            await actor(conn, False)
 
     began = perf_counter()
     with listener(count) as address:
@@ -270,7 +287,9 @@ async def asynchronous_sample(count, payload, frames, family, capacity=1):
         host, port = address.getsockname()
         async with asyncio.timeout(30), asyncio.TaskGroup() as workers:
             for _ in range(count):
-                workers.create_task(actor(zicomm.connect_async(host, port, capacity=capacity), True))
+                conn = (zicomm.connect_tls_async(host, port, ssl_context=tls[1], capacity=capacity)
+                        if tls is not None else zicomm.connect_async(host, port, capacity=capacity))
+                workers.create_task(actor(conn, True))
             for _ in range(count):
                 sock, _ = await loop.sock_accept(address)
                 workers.create_task(server_endpoint(sock))
@@ -286,15 +305,16 @@ async def asynchronous_sample(count, payload, frames, family, capacity=1):
     return setup, elapsed, cpu, results
 
 
-def run_case(mode, sessions, family, size, samples, frames=None, capacity=1):
+def run_case(mode, sessions, family, size, samples, frames=None, capacity=1, tls=None):
     if frames is None:
         frames = 16 if family == "stream" else 64
     payload = bytes(range(256)) * (size // 256) + bytes(range(size % 256))
     run = threaded_sample if mode == "threads" else lambda *args: asyncio.run(asynchronous_sample(*args))
-    run(sessions, payload, frames, family, capacity)
-    observations = [run(sessions, payload, frames, family, capacity) for _ in range(samples)]
+    run(sessions, payload, frames, family, capacity, tls)
+    observations = [run(sessions, payload, frames, family, capacity, tls) for _ in range(samples)]
     rates, bandwidth, cpu_use, setups, progress, latency, tail = [], [], [], [], [], [], []
     latency_samples = []
+    handshakes = []
     for setup, elapsed, cpu, endpoints in observations:
         count = sessions * frames * 2
         rates.append(count / elapsed)
@@ -302,6 +322,8 @@ def run_case(mode, sessions, family, size, samples, frames=None, capacity=1):
         cpu_use.append(cpu / elapsed * 100)
         setups.append(setup * 1000)
         progress.append(max(row[1] for row in endpoints) * 1000)
+        if tls is not None:
+            handshakes.append(median(row[3] for row in endpoints) * 1000)
         times = sorted(t for row in endpoints for t in row[0])
         latency_samples.extend(times)
         latency.append(median(times) * 1e6)
@@ -312,6 +334,7 @@ def run_case(mode, sessions, family, size, samples, frames=None, capacity=1):
         "frames_per_session_each_direction": frames,
         "frames_per_second": summary(rates), "payload_mib_per_second": summary(bandwidth),
         "setup_ms": summary(setups), "cpu_percent_one_core": summary(cpu_use),
+        "tls_handshake_ms": summary(handshakes) if handshakes else None,
         "latency_kind": "send" if family == "stream" else "round_trip",
         "median_us": summary(latency), "p95_us": summary(tail),
         "pooled_latency_count": len(latency_samples),

@@ -37,6 +37,12 @@ class _AsyncConnection(_Connection):
     async def recv(self):
         return await self._recv(None)
 
+    async def _write(self, wire):
+        await asyncio.get_running_loop().sock_sendall(self._socket, wire)
+
+    async def _read(self):
+        return await asyncio.get_running_loop().sock_recv(self._socket, _READ_SIZE)
+
     async def _send(self, stream, payload):
         self._check()
         # Honour pending cancellation before any native sequence commitment.
@@ -44,7 +50,7 @@ class _AsyncConnection(_Connection):
         wire = None
         try:
             wire = stream._commit(payload)
-            await asyncio.get_running_loop().sock_sendall(self._socket, wire)
+            await self._write(wire)
             self._session._finish_send(True)
         except (TypeError, ValueError, CapacityError, InvalidStateError):
             if wire is not None:
@@ -60,13 +66,12 @@ class _AsyncConnection(_Connection):
 
     async def _recv(self, expected):
         self._check()
-        loop = asyncio.get_running_loop()
         try:
             while True:
                 frame = self._buffered(expected)
                 if frame is not _NEED_INPUT:
                     return frame
-                self._input(await loop.sock_recv(self._socket, _READ_SIZE))
+                self._input(await self._read())
         except BackpressureError:
             raise
         except OSError as exc:

@@ -398,3 +398,34 @@ uv run --no-project --with matplotlib python/benchmarks/plot_scaling.py \
 ```
 
 Linux native qualification passed. The macOS arm64 core cross-built, with networking measurements and native execution unverified.
+
+### Pass 22 Python mutual TLS
+
+Linux x86_64 on an Intel Core i7-11700 with 8 physical cores, 16 logical CPUs, Zig 0.16.0 ReleaseFast, and CPython 3.15.0 with OpenSSL 3.5.9. Free-threaded CPython ran with the GIL disabled. Plain and TLS fixtures used the same PASS 21 native framing path, socket ownership, payloads and deterministic checks. Runs covered 1, 2, 4, 8 and 16 connections at 64 B, 1 KiB, 4 KiB and 64 KiB. Mixed used 1 KiB plus 256 Python integer steps on each received frame. Each case used one warmup and three measured samples of 128 exchanges per connection in each direction. The TLS timer covers the standard-library handshake from its first attempt to local completion, excluding DNS, TCP connect and native registration. The JSON contains aggregate setup, min/max, pooled p99 where at least 1,000 samples were available, CPU and process peak RSS.
+
+| Eight connections, frames/s | Conventional threads plain / TLS | Free-threaded threads plain / TLS | Conventional asyncio plain / TLS | Free-threaded asyncio plain / TLS |
+| --- | ---: | ---: | ---: | ---: |
+| 64 B | 77,740 / 62,763 | 650,519 / 416,681 | 61,625 / 55,965 | 57,314 / 51,509 |
+| 1 KiB | 76,898 / 60,624 | 595,744 / 386,606 | 59,436 / 51,079 | 56,806 / 48,532 |
+| 4 KiB | 73,619 / 58,171 | 537,882 / 343,306 | 55,702 / 46,589 | 52,454 / 44,198 |
+| 64 KiB | 25,205 / 21,704 | 158,939 / 97,067 | 23,538 / 12,732 | 22,305 / 11,795 |
+| Mixed 1 KiB | 25,827 / 23,512 | 157,041 / 138,613 | 25,073 / 23,908 | 25,071 / 23,177 |
+
+| Eight TLS connections, 1 KiB | Median handshake | RTT median / p95 / p99 | CPU cores | Process peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Conventional threads | 1.51 ms | 245 / 437 / 566 µs | 2.41 | 33.1 MiB |
+| Free-threaded threads | 1.31 ms | 38 / 46 / 71 µs | 10.09 | 55.2 MiB |
+| Conventional asyncio | 6.40 ms | 295 / 401 / 570 µs | 1.00 | 36.4 MiB |
+| Free-threaded asyncio | 6.74 ms | 313 / 407 / 593 µs | 1.00 | 45.6 MiB |
+
+One connection completed the TLS handshake in approximately 1.0–1.1 ms across all four modes. The free-threaded threaded 1 KiB TLS rate increased from 87,002 at one connection to 549,358 at 16, using 13.18 CPU cores and reaching 73.4 MiB high-water RSS. Conventional threads peaked at two connections in this matrix. Single-loop asyncio stayed near one core. At eight connections, TLS reduced free-threaded threaded network throughput by 35% and mixed throughput by 12%. These are whole-path costs, with no attribution to a particular cryptographic primitive. RSS is cumulative within a benchmark process.
+
+A separate 1 MiB async pressure run observed **131,120 B** in the Python stream reader, **16,360 B** of retained Zicomm input suffix, **65,560 B** of committed Python output, and **65,670 B** in the TLS transport's pending-write metric. The kernel reported a socket send capacity of **8,192 B**. Native storage remained 131,824 B per capacity-one endpoint. The transport metric combines pending plaintext and outbound TLS data, and the snapshots do not establish OpenSSL or kernel memory bounds.
+
+[Saved results](../python/benchmarks/results/pass22.json) include all measured cases. To reproduce a subset from an environment with Zicomm installed:
+
+```sh
+python -B python/benchmarks/tls_network.py threads --secure --family mixed
+python -B python/benchmarks/tls_network.py threads --family mixed
+python -B python/benchmarks/tls_network.py asyncio --secure --pressure
+```

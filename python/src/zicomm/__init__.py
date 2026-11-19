@@ -23,3 +23,12 @@ __all__ += [
     "connect", "connect_async", "adopt_socket", "adopt_socket_async",
     "TransportError", "BackpressureError",
 ]
+
+from ._tls import (
+    PeerIdentity, adopt_tls_socket, adopt_tls_socket_async, connect_tls, connect_tls_async,
+)
+
+__all__ += [
+    "PeerIdentity", "connect_tls", "connect_tls_async",
+    "adopt_tls_socket", "adopt_tls_socket_async",
+]
