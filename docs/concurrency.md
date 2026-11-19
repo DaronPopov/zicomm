@@ -60,3 +60,7 @@ Registry operations run under the session owner. Each delegated operation checks
 The optional stress harness gives each worker separate session, stream, receiver, and buffer storage. A standard-library event releases the workers, and the host joins them before reading their results. The exercise qualifies independent ownership under concurrent execution. See [Qualification harness](test-harness.md).
 
 The qualification harness can wait for each worker to report readiness before opening the release event. It records worker-local start and completion timestamps and reads them only after joining. Readiness is a harness experiment. It grants no protocol authority and adds no synchronization to production operations.
+
+## Ingress acceptance
+
+One owner serializes ingress and its session operations. While a consumer is unavailable, the complete frame stays pending and all stream sequences stay unchanged. The host reserves consumer capacity before accepting. No fallible callback follows the stream commit. The accepted view remains available until the owner settles it. Pending or accepted storage applies backpressure to the ordered byte source, including bytes for other streams in the same chunk. Independent ingress instances can progress concurrently under separate owners. See [Trusted-input ingress](architecture.md#trusted-input-ingress).

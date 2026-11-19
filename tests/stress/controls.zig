@@ -3,7 +3,9 @@ const z = @import("zicomm");
 const fixtures = @import("../harness/fixtures.zig");
 const independent = @import("independent.zig");
 
-pub const Work = enum { pipeline, startup, integer, memory, wire };
+const ingress = @import("../harness/ingress.zig");
+
+pub const Work = enum { pipeline, startup, integer, memory, wire, ingress };
 pub const memory_bytes = 64 * 1024;
 pub const max_payload = z.frame.max_payload_len;
 
@@ -31,6 +33,7 @@ pub fn run(work: Work, seed: u64, cycles: u32, payload_len: usize) !independent.
             return result(cycles, 0, checksum);
         },
         .wire => return wire(seed, cycles, payload_len),
+        .ingress => return (try ingress.run(null, seed, cycles, .{})).result,
     }
 }
 
@@ -66,6 +69,7 @@ fn wire(seed: u64, cycles: u32, len: usize) !independent.Result {
 pub fn expected(work: Work, seed: u64, cycles: u32, len: usize) independent.Result {
     switch (work) {
         .pipeline => return independent.expected(seed, cycles),
+        .ingress => return ingress.expected(seed, cycles, .{}),
         .startup => return .{ .counts = .{ .ops = 1, .payload_bytes = 0 }, .checksum = seed },
         .integer => return result(cycles, 0, seed +% cycles),
         .memory, .wire => {
@@ -86,7 +90,7 @@ fn result(cycles: u32, len: usize, checksum: u64) independent.Result {
 }
 
 test "control fixture outputs match their seeded references" {
-    for ([_]Work{ .startup, .integer, .memory, .wire }) |work| {
+    for ([_]Work{ .startup, .integer, .memory, .wire, .ingress }) |work| {
         const expected_result = expected(work, fixtures.seed, 33, 64);
         try std.testing.expectEqual(expected_result, try run(work, fixtures.seed, 33, 64));
         try std.testing.expectEqual(expected_result, try run(work, fixtures.seed, 33, 64));

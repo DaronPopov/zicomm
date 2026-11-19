@@ -133,3 +133,26 @@ Timed loops keep compiler observation barriers where memory escapes and publish 
 All 21 workloads ran in Debug and ReleaseFast. The raw data include every row and sample. The Windows x86_64 ReleaseFast harness and correctness executable cross-compiled. Native Windows execution was unavailable and remains unverified. No emulation was installed.
 
 The evidence supports a host- and harness-sensitive scaling result, with topology effects demonstrated under constrained affinity. Cache-line traffic, frequency changes, migration, and competing activity remain unresolved explanations for specific outliers. Throughput is for in-memory workloads with independent ownership. Production transport and shared-session concurrency remain outside the qualification.
+
+## Pass 11 ingress qualification
+
+ReleaseFast on the same Linux x86_64 i7-11700 host with Zig 0.16.0. The benchmark uses one 64-byte payload per 88-byte wire frame and five measured samples after warmup. Each sample processes batches of up to 128 prepared frames. Timed work includes the receiver, checked session lookup, explicit ordered acceptance, view verification, and settlement. Registry setup, fixture encoding, EOF, and teardown are outside each timed batch. The backpressure row also probes a blocked feed before and after acceptance. The interleaved rows target the last four registered IDs.
+
+| Workload | Chunk B | Capacity / occupancy | Frames/sample | Million frames/s | Payload MiB/s | Framed MiB/s | Batch ns/frame |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Complete | 88 | 32 / 1 | 32,768 | 34.58 | 2,111 | 2,902 | 28.9 |
+| Fragmented | 17 | 32 / 1 | 16,384 | 17.27 | 1,054 | 1,449 | 57.9 |
+| Bytewise | 1 | 32 / 1 | 8,192 | 1.70 | 104 | 143 | 587.0 |
+| Interleaved | 352 | 32 / 24 | 32,768 | 30.22 | 1,844 | 2,536 | 33.1 |
+| Backpressure | 352 | 32 / 24 | 32,768 | 27.18 | 1,659 | 2,281 | 36.8 |
+
+The separate ingress stress sweep used the interleaved backpressure fixture with 150,000 accepted frames per worker and five samples. Each worker owned independent session, registry, receiver, and wire buffers. This timing includes fixture generation, setup, teardown, and thread release and join. All accepted counts, payload bytes, and checksums matched the seeded reference.
+
+| Workers | Accepted frames/sample | Median million frames/s |
+| ---: | ---: | ---: |
+| 1 | 150,000 | 22.61 |
+| 2 | 300,000 | 44.88 |
+| 4 | 600,000 | 86.57 |
+| 8 | 1,200,000 | 108.15 |
+
+The existing 21 serial workloads and default independent pipeline sweep also completed. These measurements describe trusted in-memory input and caller-owned fixtures. Transport I/O, security, application execution, and shared-session concurrency are outside the measurement.

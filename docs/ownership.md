@@ -53,3 +53,9 @@ The host gives each stream authority exclusive, stable backing storage. Commit a
 ## Registry ownership
 
 The session owner exclusively controls slot admission and retirement. Registry operations scope stream access to a single call and return values rather than storage references. Stream backing storage remains bound until a terminal stream has settled and the session owner retires it. Session failure preserves live handles for inspection and explicit drain. See [Session lifecycle](session-lifecycle.md).
+
+## Ingress borrows
+
+The host keeps the ingress storage, session lifetime, and writable payload workspace stable and exclusive. Input slices are disjoint from ingress backing and its payload workspace. The host must preserve the captured stream registration until pending acceptance resolves, and preserve accepted external uses until settlement before authorizing stream retirement. Session and stream lifetime operations can reject pending acceptance. A captured handle cannot access a replacement slot or session lifetime.
+
+Initialize the coordinator only in unused or retired storage. Only an accepted view lends the payload. The consumer releases every borrow before the owner calls `settle`. Failed ingress publishes no borrowed view and holds its final receiver state until retirement. Settlement releases receive storage and says nothing about stream retirement or application completion. See [Trusted-input ingress](architecture.md#trusted-input-ingress).

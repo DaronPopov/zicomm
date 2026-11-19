@@ -19,6 +19,9 @@ pub const Record = struct {
     workers: usize = 1,
     payload_bytes_per_op: usize = 0,
     capacity: usize = 0,
+    occupancy: usize = 0,
+    chunk_bytes: usize = 0,
+    framed_bytes_per_op: usize = 0,
     working_set_bytes_per_worker: usize = 0,
     iterations: usize,
     counts: metrics.Counts,
@@ -44,6 +47,7 @@ pub const Output = struct {
         const min_rate = (try metrics.Rates.calculate(record.counts, summary.max_ns)).ops_per_s;
         const max_rate = (try metrics.Rates.calculate(record.counts, summary.min_ns)).ops_per_s;
         const ratio: ?f64 = if (baseline) |base| try metrics.scaling(rates.ops_per_s, base) else null;
+        const framed_mib_per_s: ?f64 = if (record.framed_bytes_per_op == 0) null else rates.ops_per_s * @as(f64, @floatFromInt(record.framed_bytes_per_op)) / 1_048_576;
         if (self.json) {
             try std.json.Stringify.value(.{
                 .zig = builtin.zig_version_string,
@@ -60,6 +64,7 @@ pub const Output = struct {
                 .min_ops_per_s = min_rate,
                 .max_ops_per_s = max_rate,
                 .scaling = ratio,
+                .framed_mib_per_s = framed_mib_per_s,
             }, .{}, self.writer);
             try self.writer.writeByte('\n');
         } else {
@@ -68,6 +73,9 @@ pub const Output = struct {
                 record.working_set_bytes_per_worker, record.iterations,  record.counts.ops,           record.samples.len,
                 ms(summary.median_ns),               ms(summary.mad_ns), rates.ops_per_s,             min_rate,
                 max_rate,                            rates.mib_per_s,    rates.ns_per_op,             record.checksum,
+            });
+            if (framed_mib_per_s) |value| try self.writer.print(" framed_MiB/s={d:.1} occupancy={d} chunk_B={d}", .{
+                value, record.occupancy, record.chunk_bytes,
             });
             if (ratio) |value| try self.writer.print(" scaling={d:.2}x", .{value});
             try self.writer.writeByte('\n');

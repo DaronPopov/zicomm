@@ -36,3 +36,27 @@ The session admits streams into a fixed caller-provided registry. Local handles 
 ## Qualification
 
 Correctness, serial benchmarking, and concurrent independent stress are test-layer concerns. Thread and timing primitives live in the harness. Session and stream ownership stays with the caller. See [Qualification harness](test-harness.md).
+
+## Trusted-input ingress
+
+`ingress.Ingress` composes incremental receive and session-checked stream admission. Its input must be trusted or already authenticated and integrity-checked by an external boundary. Structural validation establishes wire validity only. Public network ingress, peer identity, and authorization require future layers.
+
+```text
+trusted host chunks → incremental receive → checked stream handle
+                    → pending metadata → explicit acceptance → borrowed view
+                    → settlement → next frame
+```
+
+| State | Transition |
+| --- | --- |
+| Receiving | `feed` assembles input. A complete valid frame for a registered stream becomes Pending. |
+| Pending | `inspect_pending` returns metadata. `accept_pending` revalidates the captured handle and admits the sequence. Success returns the frame directly and enters Accepted. |
+| Accepted | `settle` releases the payload borrow and resumes Receiving. |
+| Failed | Framing, lookup, or admission failure records an error and fences further input. |
+| Ended | `finish` at an empty receive boundary closes input. Subsequent calls to `finish` succeed. |
+
+The host initializes the coordinator with `Ingress.init(&storage, session, payload_storage)`. The frame receiver and one pending descriptor are inside the caller's coordinator storage. No allocation or queue is needed. `feed` returns the consumed prefix and an event. Pending and Accepted consume zero on subsequent feeds, so the host saves the original suffix and reoffers it after settlement. Only acceptance advances sequencing. Reserve consumer capacity before calling it. Successful admission returns the view synchronously without a callback or another fallible step.
+
+`finish` returns `FramePending` in both Pending and Accepted without changing state. The host accepts and settles outstanding work, feeds any remaining bytes, and retries EOF. EOF on partial input reports receiver truncation and records failure. EOF never settles a borrow.
+
+Malformed framing fails the underlying receiver and coordinator. An unknown ID reports `StreamNotFound` when the frame completes. Acceptance failure is terminal for the coordinator, preserves the original error, and leaves the rejected frame unpublished in receiver storage until the owner retires the coordinator. Stream sequence violations or exhaustion fail the affected stream through its authority. Other stream and session lifecycle changes remain with their owners. Ingress performs no resynchronization or implicit registration. To start another coordinator, the host must establish a valid input boundary and resolve any protocol failure first.

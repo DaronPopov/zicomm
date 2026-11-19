@@ -33,3 +33,7 @@ Allocation strategy, copies versus sharing, lifetime tracking, buffer layouts, f
 ## Incremental assembly
 
 `frame.Receiver` validates the header before admitting any payload bytes to its workspace. It assembles one frame, lends an immutable payload view, and leaves the rest of the input with the caller. Settlement returns write authority over the storage to the receiver. `codec.decode` remains the complete-buffer entry point and shares the same header validation. Assembly establishes structural validity. Authentication and ordered stream admission remain separate authorities. See [Incremental receive](wire-format.md#incremental-receive).
+
+## Pending and accepted frame views
+
+Ingress reuses the receiver's validated header and payload workspace. It records one pending frame and a generation-checked local handle. Inspection returns only header metadata. Acceptance passes the captured handle and header to the session, then immediately returns the frame view when ordered admission succeeds. No payload copy occurs at acceptance. The host retains the unconsumed input suffix and any accepted payload remains stable through settlement. This pipeline starts on the trusted side of the security boundary. See [Trusted-input ingress](architecture.md#trusted-input-ingress).

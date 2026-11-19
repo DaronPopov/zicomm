@@ -37,4 +37,15 @@ zig build stress -Doptimize=ReleaseFast -- --work startup --ready --json
 zig build stress -Doptimize=ReleaseFast -- --work wire --payload 65536 --cycles 12000 --json
 ```
 
-Stress accepts `--work pipeline|startup|integer|memory|wire`. The default pipeline is the full independent correctness workload. Startup dispatches one no-work completion per worker. Integer updates one local accumulator and memory updates a 64 KiB private array. Wire encodes, decodes, assembles, verifies, and settles one frame per iteration, with payloads from 1 through 65,536 bytes. Use `--ready` to wait for explicit worker readiness before releasing the common event. Readiness is an experimental control. The host waits for readiness only after successful creation of all requested workers, so the partial-spawn cleanup path releases and joins the started prefix without waiting for missing workers.
+Stress accepts `--work pipeline|startup|integer|memory|wire|ingress`. The default pipeline is the full independent correctness workload. Startup dispatches one no-work completion per worker. Integer updates one local accumulator and memory updates a 64 KiB private array. Wire encodes, decodes, assembles, verifies, and settles one frame per iteration, with payloads from 1 through 65,536 bytes. Use `--ready` to wait for explicit worker readiness before releasing the common event. Readiness is an experimental control. The host waits for readiness only after successful creation of all requested workers, so the partial-spawn cleanup path releases and joins the started prefix without waiting for missing workers.
+
+## Ingress qualification
+
+Correctness tests include all two-chunk splits of a fixture, settlement and generation boundaries, and seeded schedules with three interleaved streams and varying readiness and settlement delays. A failing seeded schedule prints its seed.
+
+The serial suite includes complete, 17-byte fragmented, bytewise, coalesced interleaved, and backpressure ingress workloads. Stress can run ingress with one independently owned coordinator and session per worker.
+
+```sh
+zig build bench -Doptimize=ReleaseFast -- --json
+zig build stress -Doptimize=ReleaseFast -- --work ingress --json
+```

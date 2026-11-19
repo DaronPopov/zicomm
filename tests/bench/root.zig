@@ -229,6 +229,7 @@ pub fn run(io: std.Io, extended: bool, count: usize, output: reporting.Output) !
     try report(.registry_wire_large, io, scale * 200_000, 0, count, output);
     try report(.registry_commit, io, scale * 200_000, 0, count, output);
     try report(.registry_retire_reuse, io, scale * 50_000, 0, count, output);
+    try @import("ingress.zig").run(io, scale, count, output);
 }
 
 test "invalid benchmark configuration rejects zero, oversized payload and iteration count" {
