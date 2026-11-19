@@ -1,0 +1,43 @@
+# Ownership and lifetime
+
+Every live mutable resource has one semantic owner. The owner authorizes changes and is accountable for retirement. A single host executor may serve several owners. The host controls physical execution and I/O, and may schedule independent work in parallel.
+
+| Domain | Mutable state and authority | Requests from other domains |
+| --- | --- | --- |
+| Application | The application owns agent tasks, application state, and mutable message inputs. | Streams dispatch admitted immutable messages. Producers submit bounded requests and snapshots. |
+| Session | The session owner controls negotiated state, the stream directory, and session lifecycle. | Application, streams, transport, and security report events or request lifecycle changes. The session issues close requests to the owners it coordinates. |
+| Stream | Each stream owner controls its ordering positions, committed sequence, receive admission, and stream lifecycle. | Producers offer prepared messages for commit. Receive processing offers authenticated, validated candidates. Session requests closure. |
+| Codec | The assigned workspace owner controls temporary buffers, local encode/decode state, and receive assembly scratch used by framing. | Streams and the host submit bounded work with admitted inputs. Results leave as immutable snapshots or explicitly transferred buffers. |
+| Security | The security owner controls key state, key epochs, nonce allocation, and security acceptance state under the eventual profile. | Session requests lifecycle changes. Send and receive processing submit bounded protection or verification work. |
+| Transport | The host transport coordinator owns adapter state, pending I/O, and write progress. | Streams and security supply eligible output. Completion and failure return as bounded events. The adapter accesses buffers only for the authorized I/O lifetime. |
+
+## Operations and transitions
+
+| Operation | Required transition |
+| --- | --- |
+| ADMIT | Validate authority and reserve the bounded capacity needed for a use before access begins. A reservation alone grants only the use it covers. |
+| OWN | Associate a live mutable resource with one authority. That owner alone may authorize and order its state transitions. |
+| CAST | Submit a bounded request to the owner. The recipient controls admission and mutation. Submission grants neither access nor ownership. |
+| PROPAGATE | Publish immutable information with a defined validity and release condition. The recipient can act on it under its own admission. |
+| MIGRATE | Admit the destination and fence source access. After incompatible uses settle, transfer authority at one explicit handoff. Until it commits, the source retains authority. After it commits, source permissions cannot mutate or reclaim the resource. Any surviving immutable views retain their lifetime guarantees. |
+| RETIRE | Close admission and let outstanding permitted uses settle. Invalidate old access before reclaiming or reusing storage. |
+
+The conceptual resource lifetime is reserved → live under one owner → closing → retired → reclaimed or reused. A migration changes the owner of a live resource. A close fences new admissions, including concurrent requests racing the close. Previously admitted work must complete or be explicitly settled before retirement. A cancellation request or timeout alone cannot establish that an executor or adapter released its use.
+
+## Identities and closure
+
+A future local handle could identify an owner scope, slot, and generation. Resolution would require a matching live admission and valid authority. Reusing a slot under a fresh generation makes old references fail before they can reach the new resource. An admitted use must retain its lifetime or be checked at the access boundary so a successful lookup alone cannot race reclamation. Remote stream IDs identify protocol streams within a session and must be resolved through the session's local authority. The wire identity carries no local access authority.
+
+The stream owner closes stream admission and settles its pending work. The session owner fences new session and stream admissions and coordinates closure with stream, codec, security, and transport owners. Each owner confirms settlement of its own outstanding uses. Already committed sends retain their sequence position even if they fail during shutdown. Exact close, drain, cancellation, and peer notification semantics remain open.
+
+## Bounded admission
+
+Unadmitted work must not consume unbounded resources. Admission covers retained bytes, work items, and relevant resource lifetimes. It applies before retaining requests, accepting payloads into workspaces, or reserving output ahead of ordered release.
+
+| Outcome | Meaning |
+| --- | --- |
+| Accepted | The owner grants a bounded use under the relevant authority and lifetime. |
+| Deferred | Work may be offered later. Any retained descriptor or retry state must be covered by an existing bounded reservation. |
+| Rejected | The owner grants no work or resource use. The submitter retains responsibility for its data. |
+
+Queue structures, credits, limits, and retry schedules are deferred.

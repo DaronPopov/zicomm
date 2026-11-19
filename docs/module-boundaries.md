@@ -26,3 +26,7 @@ The ABI will depend inward on the protocol core. The session layer will coordina
 ## Naming
 
 Use conventional Zig casing for types and `snake_case` for local variables and functions. Let the namespace supply context. Use short descriptive type names such as `session.Config`, `protocol.Msg`, and `frame.Frame`. Prefer familiar field names like `buf`, `len`, `size`, `offset`, and `id`, and keep complete terms where they read clearly, such as `version`, `flags`, `limit`, `state`, and `nonce`.
+
+## Execution authority
+
+The module boundaries describe code responsibilities. An ownership domain describes who can authorize use and mutation of a live resource. The session owner coordinates lifecycle while stream, codec workspace, security, and host transport owners control their own mutable state. Frame assembly uses admitted workspace storage. These design constraints are documented in [Ownership and lifetime](ownership.md) and [Serialization boundaries](serialization-boundaries.md).

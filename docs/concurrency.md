@@ -1,0 +1,48 @@
+# Concurrency and stream order
+
+Each logical stream has an independent ordering domain. Successful stream commit establishes canonical message order for outbound messages on that stream. Concurrent producers coordinate with that stream's owner at commit. The owner admits a prepared message into the committed sequence exactly once, with a definite position. Failed or cancelled attempts before commit acquire no position. Post-commit failure cannot silently remove a position and expose later messages ahead of it. The eventual wire and close rules must define how that failure is resolved or terminates delivery.
+
+| Order | Meaning |
+| --- | --- |
+| Submission | When a producer offers work. Concurrent producers may have no common submission order. |
+| Admission | When a domain accepts work under its resource and authority limits. |
+| Serialization | When workspaces produce encoded bytes. Completion can differ from submission and admission. |
+| Frame commit | When the stream owner commits a prepared message and its frame work to the canonical sequence. Representation and fragmentation are deferred. |
+| Transport delivery | The delivery order supplied by the adapter and underlying reliable transport. Send eligibility and receive admission preserve same-stream order even if work elsewhere finishes out of order. |
+| Application execution | The stream dispatch boundary exposes admitted messages in canonical order. Application tasks may start or run independently after that boundary under application control. |
+| Application completion | When application work finishes. Completion may differ from the order in which messages were exposed. |
+
+There is no global order across independent streams. A receiving stream admits only the next eligible validated message to ordered dispatch. A later candidate cannot bypass an unresolved predecessor. Any pending out-of-order work must be bounded and admitted. A missing or failed predecessor requires an explicit protocol outcome. The stream contract governs observation at dispatch. Application effect and completion ordering are application responsibilities.
+
+## Outbound
+
+```text
+Application producers (task A, task B, task C)
+  → bounded admission
+  → per-stream ownership
+  → immutable message snapshot
+  → binary serialization
+  → frame preparation
+  → ordered stream commit
+  → security processing
+  → host transport coordinator
+  → reliable transport
+```
+
+The producer offers bounded work. The stream admits it or returns a disposition. Mutable construction remains with the input owner until publication. Independent snapshots can be encoded and prepared concurrently under separate admitted workspaces, including for the same stream. Stream commit is the ordering point. Security processing follows commit in this model and may impose coordination for the relevant key and nonce scope. Any later stage that completes out of order must preserve same-stream release eligibility. The transport coordinator controls pending writes and I/O, including whichever interleaving the adapter can support while preserving stream order.
+
+## Inbound
+
+```text
+Reliable transport
+  → incremental frame assembly
+  → authentication and validation
+  → bounded message decoding
+  → stream identification
+  → per-stream ordered admission
+  → application dispatch (task A, task B, task C)
+```
+
+The host receives bytes under admission and supplies a bounded view to framing. Framing may inspect the minimum bounded envelope needed to assemble and authenticate a candidate. Envelope fields remain untrusted and cannot authorize allocation, stream mutation, or dispatch. The eventual security profile establishes where authentication falls relative to deeper parsing. Protected data must satisfy the profile's authentication checks and applicable structural and semantic validation before untrusted operations become dispatchable. Decode uses admitted workspaces. Routing resolves a validated wire identity through the session authority, then offers the candidate to its stream owner for ordered admission and dispatch.
+
+Independent streams and independent workspaces can progress concurrently. Coordination is scoped to the state being changed, including a stream sequence, session lifecycle, security authority, or shared transport. The model requires neither a global mutex nor a single serialization worker.
