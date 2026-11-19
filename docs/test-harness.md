@@ -73,3 +73,5 @@ zig build stress -Doptimize=ReleaseFast -- --work transport --extended --json
 ## Native transports
 
 Use `zig build native-test -Dnative=true -Dtls=true` for real Linux TCP, filesystem IPC, and TLS 1.3 qualification. Use the same options with `zig build test` to include the baseline suite. Native tests use loopback or restricted temporary paths and generate local test credentials. The `native-bench` step uses independent serial processes. Run it with `-Doptimize=ReleaseFast -j1` to avoid concurrent benchmark runs. The ordinary `bench` and `stress` steps continue to exercise the existing in-memory workloads. See [Native transports](native-transports.md).
+
+Pass 15 adds `zig build native-test -Dhttp2=true` and `zig build native-bench -Dhttp2=true -Doptimize=ReleaseFast -j1`. The fixture drives two independently authenticated endpoints over loopback. It exercises CONNECT, frame sequencing, flow-control credit exhaustion and resumption, directional END_STREAM, stream reset, premature TCP closure, and endpoint or TLS identity rejection. Certificate generation is shared by TLS and HTTP/2 suites in a combined build.

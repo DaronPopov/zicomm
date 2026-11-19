@@ -72,3 +72,5 @@ The host serializes calls to each egress coordinator and its session authority. 
 ## Delivery scheduling
 
 The host schedules each read, write, shutdown, and close. It pauses reads while ingress holds a pending or accepted frame and preserves the exact write offset while the adapter reports backpressure. The adapter adds no worker or protocol scheduling. Concurrent qualification assigns each worker its own adapter contexts, ring buffers, cursors, and protocol authorities. See [Transport adapter contract](architecture.md#transport-adapter-contract).
+
+The [HTTP/2 driver](http2.md) is progressed by one host owner. Its nghttp2 callbacks run on that owner during the library call. The host chooses readiness and deadline scheduling, including when to resume ingress and return receive credit.

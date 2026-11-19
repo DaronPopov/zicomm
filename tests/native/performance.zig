@@ -28,7 +28,7 @@ pub fn run(io: std.Io, comptime name: []const u8, comptime Fixture: type) !void 
             try fixture.init();
             defer fixture.close();
             if (work == .frame_pressure) try common.small_send_buffer(fixture.pair.client);
-            const result = try exchange(io, fixture.sender(), fixture.receiver(), fixture.driver(), fixture.pair, work, len, if (i == 0) 16 else count);
+            const result = try exchange(Fixture, &fixture, io, fixture.sender(), fixture.receiver(), fixture.driver(), fixture.pair, work, len, if (i == 0) 16 else count);
             if (i != 0) {
                 samples[i - 1] = result.ns;
                 checksum +%= result.checksum;
@@ -58,7 +58,7 @@ fn median(samples: *[5]u64) u64 {
     return samples[2];
 }
 
-fn exchange(io: std.Io, sender: *z.transport.Adapter, receiver: *z.transport.Adapter, driver: ?common.Driver, pair: common.Pair, work: Work, len: usize, count: usize) !struct { ns: u64, checksum: u64, blocked: usize } {
+fn exchange(comptime Fixture: type, fixture: *Fixture, io: std.Io, sender: *z.transport.Adapter, receiver: *z.transport.Adapter, driver: ?common.Driver, pair: common.Pair, work: Work, len: usize, count: usize) !struct { ns: u64, checksum: u64, blocked: usize } {
     var tx_storage: z.session.Storage = .{};
     var rx_storage: z.session.Storage = .{};
     var tx_slots: [2]z.session.Slot = undefined;
@@ -119,6 +119,13 @@ fn exchange(io: std.Io, sender: *z.transport.Adapter, receiver: *z.transport.Ada
                             if (view.header.sequence != i / keys.len or view.header.stream_id != i % keys.len + 1 or
                                 !std.mem.eql(u8, view.payload, payload[0..len])) return error.Payload;
                             try ingress.settle();
+                        }
+                    }
+                    if (@hasDecl(Fixture, "credit")) {
+                        if (raw) {
+                            try fixture.credit(n);
+                        } else if (received + n == bytes.len) {
+                            try fixture.credit(bytes.len);
                         }
                     }
                     received += n;

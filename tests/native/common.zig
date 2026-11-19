@@ -5,6 +5,7 @@ pub const c = @cImport({
     @cInclude("sys/un.h");
     @cInclude("sys/stat.h");
     @cInclude("netinet/in.h");
+    @cInclude("netinet/tcp.h");
     @cInclude("poll.h");
     @cInclude("stdlib.h");
     @cInclude("unistd.h");

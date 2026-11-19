@@ -23,6 +23,7 @@ pub const Config = struct {
     certificate_file: [:0]const u8,
     key_file: [:0]const u8,
     peer_dns_name: [:0]const u8,
+    require_h2: bool = false,
 };
 
 const record_size = 16 * 1024;
@@ -35,6 +36,7 @@ const Engine = struct {
     fd: c_int,
     security: Security = .handshaking,
     bound: bool = false,
+    require_h2: bool = false,
     tcp_eof: bool = false,
     shutdown_started: bool = false,
     shutdown_done: bool = false,
@@ -80,11 +82,15 @@ pub const Connection = opaque {
         c.SSL_CTX_set_verify(ctx, c.SSL_VERIFY_PEER | c.SSL_VERIFY_FAIL_IF_NO_PEER_CERT, null);
         if (c.SSL_CTX_set_num_tickets(ctx, 0) != 1) return error.TlsContext;
 
+        if (config.require_h2 and config.role == .server)
+            c.SSL_CTX_set_alpn_select_cb(ctx, select_h2, null);
         const ssl = c.SSL_new(ctx) orelse return error.TlsContext;
         errdefer c.SSL_free(ssl);
         const param = c.SSL_get0_param(ssl) orelse return error.TlsContext;
         c.X509_VERIFY_PARAM_set_hostflags(param, c.X509_CHECK_FLAG_NO_WILDCARDS | c.X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
         if (c.SSL_set1_host(ssl, config.peer_dns_name.ptr) != 1) return error.InvalidPeerIdentity;
+        if (config.require_h2 and config.role == .client and c.SSL_set_alpn_protos(ssl, h2_wire, h2_wire.len) != 0)
+            return error.TlsAlpn;
         switch (config.role) {
             .client => {
                 if (c.SSL_set_tlsext_host_name(ssl, config.peer_dns_name.ptr) != 1) return error.InvalidPeerIdentity;
@@ -99,7 +105,7 @@ pub const Connection = opaque {
             return error.TlsBuffer;
         c.SSL_set_bio(ssl, internal, internal);
         const self: *Connection = @ptrCast(&storage.bytes);
-        self.data().* = .{ .ssl = ssl, .wire = wire.?, .fd = fd };
+        self.data().* = .{ .ssl = ssl, .wire = wire.?, .fd = fd, .require_h2 = config.require_h2 };
         return self;
     }
 
@@ -135,9 +141,32 @@ pub const Connection = opaque {
         const certificate = c.SSL_get1_peer_certificate(e.ssl) orelse return error.PeerCertificateRequired;
         c.X509_free(certificate);
         if (c.SSL_get_verify_result(e.ssl) != c.X509_V_OK) return error.PeerVerificationFailed;
+        if (e.require_h2 and !has_h2(e)) return error.TlsAlpn;
         try pump(e);
         e.security = .authenticated_integrity;
         return .ready;
+    }
+
+    const h2_wire = "\x02h2";
+
+    fn select_h2(_: ?*c.SSL, out: [*c][*c]const u8, out_len: [*c]u8, offered: [*c]const u8, len: c_uint, _: ?*anyopaque) callconv(.c) c_int {
+        var selected: [*c]u8 = null;
+        if (c.SSL_select_next_proto(&selected, out_len, h2_wire, h2_wire.len, offered, len) != c.OPENSSL_NPN_NEGOTIATED)
+            return c.SSL_TLSEXT_ERR_ALERT_FATAL;
+        out.* = selected;
+        return c.SSL_TLSEXT_ERR_OK;
+    }
+
+    fn has_h2(e: *const Engine) bool {
+        var name: [*c]const u8 = null;
+        var len: c_uint = 0;
+        c.SSL_get0_alpn_selected(e.ssl, &name, &len);
+        return len == 2 and std.mem.eql(u8, name[0..2], "h2");
+    }
+
+    pub fn negotiated_h2(self: *const Connection) bool {
+        const engine: *const Engine = @ptrCast(@alignCast(self));
+        return engine.security == .authenticated_integrity and has_h2(engine);
     }
 
     pub fn adapter(self: *Connection) !t.Adapter {

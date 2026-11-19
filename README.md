@@ -39,3 +39,5 @@ Optional qualification runs separately from the correctness suite. The benchmark
 Use `-- --json` for raw samples and `-- --extended` for longer measurements. Stress supports readiness and workload controls for comparing scheduling and harness overhead.
 
 Linux TCP, Unix-domain stream sockets, and mutually authenticated TLS 1.3 are optional. Enable native socket qualification with `-Dnative=true` and OpenSSL qualification with `-Dtls=true`. The default build retains the bounded memory reference. See the [native transport setup and qualification matrix](docs/native-transports.md).
+
+On Linux, `-Dhttp2=true` selects the optional nghttp2 CONNECT adapter over mutually authenticated TLS. See [HTTP/2 setup and ownership](docs/http2.md) and the [native transport capability matrix](docs/native-transports.md).

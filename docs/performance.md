@@ -227,3 +227,19 @@ Raw tests carry 64 bytes through the adapter and verify the bytes. They include 
 Complete small frame batch averages were 3.26 µs for TCP, 0.61 µs for Unix sockets, and 14.95 µs for TLS. The executable prints min and max sample duration, checksum, and observed write stalls. The 64 KiB payload figures exclude the Zicomm header and TLS overhead. Separate process-level observation with `/usr/bin/time` reported 0.04 s user, 0.37 s system, and 2,476 KiB peak RSS for the combined TCP/IPC benchmark. The TLS benchmark reported 0.23 s user, 0.35 s system, and 10,404 KiB peak RSS. These are process totals and include setup, warmup, test buffers, and runtime state. They do not isolate per-connection memory.
 
 Both default build entry points passed 81/81 in Debug and ReleaseFast. Both entry points with native sockets and TLS selected passed 95/95 in each mode. The 14 native tests include security negatives, recovery of the correct failure distinction, and independent joined workers. All 41 prior serial workloads and the pipeline, ingress, egress, and reference transport stress sweeps passed. Windows x86_64 core tests and harness cross-compiled in ReleaseFast. Native Windows execution and native Windows engines have no qualification in this pass. See [Native transports](native-transports.md).
+
+### Pass 15 HTTP/2 loopback
+
+Zig 0.16.0 ReleaseFast on Linux x86_64 with an Intel Core i7-11700, mutually authenticated TLS 1.3 with ALPN `h2`, two logical streams for framed workloads. Five samples per workload, 4,096 operations per small sample and 128 per max-payload sample. Setup median was 1.86 ms and includes TCP, TLS and CONNECT. Raw small sends bypass Zicomm framing while keeping the HTTP/2 adapter and TLS in the path. Framed exchange measures one-way egress to ingress on the same host. These results do not measure WAN throughput or raw nghttp2 in isolation.
+
+| Workload | Median ops/s | Payload MiB/s | Batch time min–max |
+| --- | ---: | ---: | ---: |
+| Raw 64 B | 168,001 | 10.25 | 23.34–25.90 ms |
+| Framed 64 B | 171,044 | 10.44 | 23.22–24.67 ms |
+| Fragmented 64 B | 71,446 | 4.36 | 56.19–59.05 ms |
+| Framed 64 KiB | 6,176 | 385.97 | 19.20–22.12 ms |
+| Backpressured 64 KiB | 1,999 | 124.93 | 63.34–65.00 ms |
+
+The pressure case gates application reads until the sender sees backpressure. It recorded 5,775 would-block results over five samples. CPU attribution and native library heap overhead were not isolated in this run.
+
+The Pass 14 native benchmarks also ran successfully. The HTTP/2 fixture uses TCP_NODELAY and its own staging and credit policy. These differences prevent a direct estimate of HTTP/2 overhead from the Pass 14 measurements.
