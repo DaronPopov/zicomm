@@ -11,11 +11,12 @@ zig build
 zig build test
 ```
 
-The default build compiles the structural checks. The test step runs checks for module imports and foundational type representations.
+Both commands compile and execute the same baseline suite using one test artifact and configuration. The suite checks module imports, public exports, and type representations. Its assertions are structural and compile-time.
 
 ## Design
 
 - [Architecture](docs/architecture.md)
 - [Module boundaries](docs/module-boundaries.md)
+- [Foundational types](docs/types.md)
 - [ABI](docs/abi.md)
 - [Roadmap](docs/roadmap.md)

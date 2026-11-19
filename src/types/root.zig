@@ -1,0 +1,11 @@
+pub const U8 = u8;
+pub const U16 = u16;
+pub const U32 = u32;
+pub const U64 = u64;
+
+pub const I8 = i8;
+pub const I16 = i16;
+pub const I32 = i32;
+pub const I64 = i64;
+
+pub const Byte = u8;
