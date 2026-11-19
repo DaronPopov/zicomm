@@ -24,7 +24,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/abi/root.zig"),
         .imports = &.{.{ .name = "types", .module = types }},
     }));
-    for ([_][]const u8{ "codec", "frame", "security", "transport" }) |name| {
+    for ([_][]const u8{ "security", "transport" }) |name| {
         test_module.addImport(name, b.createModule(.{
             .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{name})),
         }));
@@ -33,6 +33,6 @@ pub fn build(b: *std.Build) void {
     const module_tests = b.addTest(.{ .root_module = test_module });
     const run_tests = b.addRunArtifact(module_tests);
     b.default_step.dependOn(&run_tests.step);
-    const test_step = b.step("test", "Run the module and type contract checks");
+    const test_step = b.step("test", "Run the baseline qualification suite");
     test_step.dependOn(&run_tests.step);
 }

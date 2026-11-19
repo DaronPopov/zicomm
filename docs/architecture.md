@@ -20,3 +20,7 @@ The host controls physical execution and transport I/O. Application, session, st
 - [Concurrency and stream order](concurrency.md)
 - [Serialization boundaries](serialization-boundaries.md)
 - [Decision 0001](decisions/0001-ebu-stream-ownership.md)
+
+## Binary frames
+
+The protocol defines wire kinds and the supported version. Framing owns the canonical header and length checks. The codec writes into admitted caller storage and returns validated views of complete frames. Encoding never commits a message. The stream owner retains authority over sequence and commit. Pass 05 frames are neither encrypted nor authenticated. Incremental receive, security, session execution, and transport I/O remain future layers. See [Wire format](wire-format.md).

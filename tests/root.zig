@@ -5,8 +5,8 @@ const types = zicomm.types;
 test "all top-level modules are importable" {
     _ = types;
     _ = abi;
-    _ = @import("codec");
-    _ = @import("frame");
+    _ = zicomm.codec;
+    _ = zicomm.frame;
     _ = @import("security");
     _ = @import("transport");
     _ = zicomm.protocol;
@@ -16,7 +16,7 @@ test "all top-level modules are importable" {
 
 test "public package exports" {
     comptime {
-        const namespaces = .{ "types", "protocol", "session", "stream" };
+        const namespaces = .{ "types", "protocol", "session", "stream", "frame", "codec" };
         if (@typeInfo(zicomm).@"struct".decls.len != namespaces.len)
             @compileError("unexpected Zig package exports");
         for (namespaces) |name| {
@@ -65,4 +65,8 @@ test "foundational types preserve Pass 02 representations" {
             @typeInfo(zicomm.stream.Stream) != .@"opaque")
             @compileError("handle, session, and stream must be opaque");
     }
+}
+
+comptime {
+    _ = @import("wire.zig");
 }

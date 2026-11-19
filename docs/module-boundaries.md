@@ -4,24 +4,24 @@
 | --- | --- | --- |
 | `types` | `U8` through `U64`, `I8` through `I64`, `Byte` | Shared fixed-width integer vocabulary. Domain types belong to their owning modules. |
 | `abi` | `Version`, `Status`, `Handle` | Foreign-function boundary. Version and status values, ownership, and entry points are deferred. |
-| `protocol` | `Version` | Agent message semantics and logical protocol version identifiers. Version assignments, message kinds, and message representation are deferred. |
-| `codec` | — | Binary serialization and deserialization. Encoder and decoder contracts depend on the binary specification. |
-| `frame` | — | Message framing and incremental parsing. Frame and header types depend on the framing specification. |
+| `protocol` | `Version`, `v1`, `Kind` | Wire version and category identifiers. Agent message semantics are deferred. |
+| `codec` | `encode`, `decode`, `Error` | Complete-frame binary encoding and decoding over caller-owned buffers. |
+| `frame` | `Frame`, `Header`, `HeaderError`, header and length operations | Canonical header layout, field validation, and bounded frame sizing. Incremental parsing is deferred. |
 | `session` | `Session` | Communication session lifecycle. Configuration, states, and operations are deferred. |
 | `security` | — | Authentication and cryptographic session protection. Key, nonce, and tag types depend on the security design. |
-| `stream` | `Stream` | Logical streams and multiplexing. Stream IDs, states, and operations are deferred. |
+| `stream` | `Stream` | Logical streams and multiplexing. Stream ID assignment, stream states, and operations are deferred. |
 | `transport` | — | Transport-independent I/O for existing reliable transports. Reader and writer signatures depend on the I/O contract. |
 
 ## API surfaces
 
-- The **Zig public API** is the package root. It exposes the `types` namespace, `protocol.Version`, `session.Session`, and `stream.Stream`. Session and stream are opaque types with their operations and lifetimes still to be designed.
+- The **Zig public API** is the package root. It exposes the `types`, `protocol`, `session`, `stream`, `frame`, and `codec` namespaces. Session and stream are opaque types with their operations and lifetimes still to be designed.
 - The **C ABI** is a future foreign-language surface designed around fixed representations and opaque handles. Its foundational declarations live in `abi`. See [ABI](abi.md).
 - **Internal module contracts** are shared by the modules that need them. Internal modules stay outside the package root. Implementation details stay private to their defining Zig files.
-- **Wire-protocol types** will describe byte-level representations. `protocol.Version` is a distinct logical Zig type with a `u32` backing type. Wire width, encoding, and assigned values remain open.
+- **Wire-protocol types** will describe byte-level representations. `protocol.Version` is a distinct logical Zig type with a `u32` backing type. Version 1 uses a 16-bit big-endian wire field. See [Wire format](wire-format.md).
 
 ## Dependency direction
 
-The ABI will depend inward on the protocol core. The session layer will coordinate protocol semantics, encoding, framing, security, and logical streams while using the transport contract for I/O. Codec and framing will remain independent of session lifecycle and concrete networking. Transport adapters will depend on the transport contract and their chosen networking implementation. The transport module itself will remain independent of specific networking implementations. The current module-level dependencies are from `abi` and `protocol` to `types`, which has no dependencies.
+The ABI will depend inward on the protocol core. The session layer will coordinate protocol semantics, encoding, framing, security, and logical streams while using the transport contract for I/O. Codec and framing will remain independent of session lifecycle and concrete networking. Transport adapters will depend on the transport contract and their chosen networking implementation. The transport module itself will remain independent of specific networking implementations. Current module-level dependencies are `codec` → `frame` → `protocol` → `types` and `abi` → `types`. The `types` module has no dependencies.
 
 ## Naming
 
