@@ -41,3 +41,7 @@ Unadmitted work must not consume unbounded resources. Admission covers retained 
 | Rejected | The owner grants no work or resource use. The submitter retains responsibility for its data. |
 
 Queue structures, credits, limits, and retry schedules are deferred.
+
+## Receive buffer ownership
+
+One owner operates each `frame.Receiver` and grants it exclusive access to caller-provided payload storage. The receiver is single-owner state and must never be used through independent copies sharing storage. While a frame is published, consumers have read-only views. The owner calls settlement only after all consumers release their views. The payload allocation remains live throughout the borrow. EOF and reset preserve the outstanding frame until settlement. See [Incremental receive](wire-format.md#incremental-receive).

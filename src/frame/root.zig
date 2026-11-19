@@ -76,3 +76,109 @@ pub fn decode_header(buf: []const u8) HeaderError!Header {
     try validate_header(header);
     return header;
 }
+
+/// Assembles one frame at a time under a single mutable owner.
+pub const Receiver = struct {
+    pub const Error = HeaderError || error{ InsufficientStorage, TruncatedPayload };
+    pub const Result = struct {
+        consumed: usize,
+        event: union(enum) {
+            incomplete,
+            complete: Frame,
+            awaiting_settlement,
+            failed: Error,
+            ended,
+        },
+    };
+
+    const State = union(enum) {
+        header: usize,
+        payload: struct { header: Header, used: usize },
+        complete,
+        failed: Error,
+        ended,
+    };
+
+    storage: []u8,
+    header_buf: [header_len]u8 = undefined,
+    state: State = .{ .header = 0 },
+
+    /// The owner lends exclusive writable storage for the receiver's lifetime
+    /// or until reset. Neither the receiver nor storage may be aliased for writes.
+    pub fn init(storage: []u8) Receiver {
+        return .{ .storage = storage[0..@min(storage.len, max_payload_len)] };
+    }
+
+    /// Input must be disjoint from the receiver and its storage. Only the
+    /// reported prefix is consumed. A completed frame is returned once.
+    pub fn feed(self: *Receiver, input: []const u8) Result {
+        var consumed: usize = 0;
+        switch (self.state) {
+            .complete => return .{ .consumed = 0, .event = .awaiting_settlement },
+            .failed => |err| return .{ .consumed = 0, .event = .{ .failed = err } },
+            .ended => return .{ .consumed = 0, .event = .ended },
+            .payload => {},
+            .header => |used| {
+                consumed = @min(input.len, header_len - used);
+                const end = used + consumed;
+                @memcpy(self.header_buf[used..end], input[0..consumed]);
+                if (end < header_len) {
+                    self.state = .{ .header = end };
+                    return .{ .consumed = consumed, .event = .incomplete };
+                }
+
+                const header = decode_header(&self.header_buf) catch |err| return self.fail(consumed, err);
+                if (header.len > self.storage.len) return self.fail(consumed, error.InsufficientStorage);
+                self.state = .{ .payload = .{ .header = header, .used = 0 } };
+            },
+        }
+
+        const progress = &self.state.payload;
+        const len: usize = @intCast(progress.header.len);
+        const take = @min(input.len - consumed, len - progress.used);
+        const end = progress.used + take;
+        @memcpy(self.storage[progress.used..end], input[consumed..][0..take]);
+        consumed += take;
+        if (end < len) {
+            progress.used = end;
+            return .{ .consumed = consumed, .event = .incomplete };
+        }
+
+        const value: Frame = .{ .header = progress.header, .payload = self.storage[0..len] };
+        self.state = .complete;
+        return .{ .consumed = consumed, .event = .{ .complete = value } };
+    }
+
+    fn fail(self: *Receiver, consumed: usize, err: Error) Result {
+        self.state = .{ .failed = err };
+        return .{ .consumed = consumed, .event = .{ .failed = err } };
+    }
+
+    /// Call only once all consumers have released their views.
+    pub fn settle(self: *Receiver) error{NoFrame}!void {
+        if (self.state != .complete) return error.NoFrame;
+        self.state = .{ .header = 0 };
+    }
+
+    /// Declare EOF after feeding all input. Retry after settlement if pending.
+    pub fn finish(self: *Receiver) (Error || error{FramePending})!void {
+        const err: Error = switch (self.state) {
+            .header => |used| if (used == 0) {
+                self.state = .ended;
+                return;
+            } else error.TruncatedHeader,
+            .payload => error.TruncatedPayload,
+            .complete => return error.FramePending,
+            .failed => |err| return err,
+            .ended => return,
+        };
+        self.state = .{ .failed = err };
+        return err;
+    }
+
+    /// Start at a caller-established frame boundary, possibly with new storage.
+    pub fn reset(self: *Receiver, storage: []u8) error{FramePending}!void {
+        if (self.state == .complete) return error.FramePending;
+        self.* = init(storage);
+    }
+};

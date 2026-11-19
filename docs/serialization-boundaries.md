@@ -29,3 +29,7 @@ An **owned buffer** has one authority for writes and reclamation. A **borrowed r
 | Lifecycle and completions | Owners exchange bounded requests and settlement events. The owner of each resource applies the resulting transition and releases its own reservation. |
 
 Allocation strategy, copies versus sharing, lifetime tracking, buffer layouts, framing, and authentication coverage remain open.
+
+## Incremental assembly
+
+`frame.Receiver` validates the header before admitting any payload bytes to its workspace. It assembles one frame, lends an immutable payload view, and leaves the rest of the input with the caller. Settlement returns write authority over the storage to the receiver. `codec.decode` remains the complete-buffer entry point and shares the same header validation. Assembly establishes structural validity. Authentication and ordered stream admission remain separate authorities. See [Incremental receive](wire-format.md#incremental-receive).

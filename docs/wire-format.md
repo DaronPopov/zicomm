@@ -24,7 +24,25 @@ The maximum payload is **65,536 bytes (64 KiB)** and the largest complete frame 
 
 Successful stream commit establishes canonical message order. The codec reads and writes the supplied stream ID and sequence values without assigning a position, resolving an ID, checking sequence progression, or committing work. Initial sequence policy, rollover, fragmentation, and loss or shutdown handling are deferred.
 
-**Pass 05 frames are neither encrypted nor authenticated.** Structural validation only establishes that bytes match this layout. Peer identity, operation authorization, and handling of untrusted operations require later protocol layers. Incremental assembly, transport, session execution, and application dispatch are deferred.
+**Frames are neither encrypted nor authenticated.** Structural validation only establishes that bytes match this layout. Peer identity, operation authorization, and handling of untrusted operations require later protocol layers. Transport, session execution, and application dispatch are deferred.
+
+## Incremental receive
+
+`frame.Receiver.init(storage)` borrows caller-provided writable payload storage. The receiver holds its own 24-byte header scratch. Provide up to 65,536 bytes of payload storage to accept the full v1 range. Smaller storage accepts frames whose payload fits, including empty payloads with zero storage. Input chunks must be disjoint from the receiver and its payload storage.
+
+| State | Transition |
+| --- | --- |
+| Header | Collect 24 bytes and validate with `frame.decode_header`. A valid header moves to payload assembly or completes immediately for length zero. |
+| Payload | Collect exactly the validated payload length, then emit one complete frame. |
+| Complete | Hold the published payload stable until `settle()` succeeds. Settlement opens the next header. |
+
+`feed(input)` returns a consumed byte count and an event. `incomplete` consumes the whole chunk and needs more bytes. `complete` carries a `frame.Frame` and may consume only a prefix. Preserve `input[result.consumed..]` and offer it again after settlement. `awaiting_settlement` consumes zero and leaves the prior frame intact. Empty chunks at an open boundary or during assembly produce `incomplete` with zero consumption.
+
+The returned header is a value. The read-only payload borrows the caller's storage until settlement. The owner must wait for all borrowers to release the view before calling `settle()`. The storage may be reused immediately afterward. `settle()` outside the complete state returns `NoFrame`.
+
+A malformed header, length overflow, or `InsufficientStorage` produces `failed` after consuming only through the header. The receiver retains the error and consumes zero on further feeds. It performs no resynchronization. `reset(storage)` abandons an incomplete, failed, or ended sequence and starts at a caller-established frame boundary, optionally with different storage. Replay must begin at the header if retrying a frame. Reset returns `FramePending` while a complete frame is outstanding.
+
+Call `finish()` after offering all stream bytes, including any unconsumed suffix. At an empty header boundary it closes the receiver. Subsequent feeds return `ended` with zero consumption. A partial header or payload returns `TruncatedHeader` or `TruncatedPayload` and records that error. A prior failure is returned unchanged. An outstanding frame returns `FramePending` without changing state. Settle the frame and retry EOF after feeding any remaining bytes.
 
 ## Golden vectors
 

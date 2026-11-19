@@ -6,7 +6,7 @@
 | `abi` | `Version`, `Status`, `Handle` | Foreign-function boundary. Version and status values, ownership, and entry points are deferred. |
 | `protocol` | `Version`, `v1`, `Kind` | Wire version and category identifiers. Agent message semantics are deferred. |
 | `codec` | `encode`, `decode`, `Error` | Complete-frame binary encoding and decoding over caller-owned buffers. |
-| `frame` | `Frame`, `Header`, `HeaderError`, header and length operations | Canonical header layout, field validation, and bounded frame sizing. Incremental parsing is deferred. |
+| `frame` | `Frame`, `Header`, `HeaderError`, `Receiver`, header and length operations | Canonical header layout, field validation, bounded frame sizing, and incremental assembly over caller storage. |
 | `session` | `Session` | Communication session lifecycle. Configuration, states, and operations are deferred. |
 | `security` | — | Authentication and cryptographic session protection. Key, nonce, and tag types depend on the security design. |
 | `stream` | `Stream` | Logical streams and multiplexing. Stream ID assignment, stream states, and operations are deferred. |
