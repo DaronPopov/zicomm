@@ -43,3 +43,5 @@ Linux TCP, Unix-domain stream sockets, and mutually authenticated TLS 1.3 are op
 On Linux, `-Dhttp2=true` selects the optional nghttp2 CONNECT adapter over mutually authenticated TLS. See [HTTP/2 setup and ownership](docs/http2.md) and the [native transport capability matrix](docs/native-transports.md).
 
 On Linux and macOS, `-Dwebsocket=true` selects the optional libwebsockets adapter for trusted loopback WS and mutually authenticated WSS. See [WebSocket setup, security and qualification](docs/websocket.md).
+
+Install the static library, shared library and C11/C++ public header with `zig build native-library`. See the [native library integration guide](docs/abi.md) for linking and ownership, and run `zig build abi-test` to qualify the installed artifacts.

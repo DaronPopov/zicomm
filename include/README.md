@@ -1,3 +1,3 @@
 # Public headers
 
-This directory is reserved for public headers once the foreign-function ABI is designed.
+Install and include `<zicomm/zicomm.h>` for the Zicomm 1.0 C ABI. See the [native integration guide](../docs/abi.md) for installation, linking, ownership and examples.

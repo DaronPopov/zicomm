@@ -1,0 +1,144 @@
+#ifndef ZICOMM_ZICOMM_H
+#define ZICOMM_ZICOMM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define ZICOMM_ABI_MAJOR 1u
+#define ZICOMM_ABI_MINOR 0u
+#define ZICOMM_ABI_PATCH 0u
+#define ZICOMM_ABI_VERSION ((uint32_t)0x01000000u)
+#define ZICOMM_WIRE_VERSION 1u
+#define ZICOMM_WIRE_HEADER_SIZE 24u
+#define ZICOMM_MAX_PAYLOAD 65536u
+#define ZICOMM_MAX_FRAME 65560u
+#define ZICOMM_KIND_HELLO 1u
+#define ZICOMM_KIND_DATA 2u
+#define ZICOMM_KIND_ERROR 3u
+
+typedef int32_t zicomm_status;
+enum {
+    ZICOMM_OK = 0, ZICOMM_INVALID_ARGUMENT = 1, ZICOMM_INVALID_STATE = 2,
+    ZICOMM_CAPACITY = 3, ZICOMM_STALE_HANDLE = 4, ZICOMM_FOREIGN_HANDLE = 5,
+    ZICOMM_SEQUENCE = 6, ZICOMM_FRAME = 7, ZICOMM_UNSUPPORTED = 8,
+    ZICOMM_WOULD_BLOCK = 9, ZICOMM_EOF = 10, ZICOMM_TRANSPORT = 11,
+    ZICOMM_AUTHENTICATION = 12, ZICOMM_INTERNAL = 13, ZICOMM_NOT_FOUND = 14,
+    ZICOMM_EXHAUSTED = 15, ZICOMM_CONFLICT = 16
+};
+
+enum { ZICOMM_OPEN = 0, ZICOMM_CLOSING = 1, ZICOMM_CLOSED = 2, ZICOMM_FAILED = 3 };
+enum {
+    ZICOMM_RECEIVING = 0, ZICOMM_PENDING = 1, ZICOMM_ACCEPTED = 2,
+    ZICOMM_INGRESS_FAILED = 3, ZICOMM_ENDED = 4
+};
+
+typedef struct zicomm_session zicomm_session;
+typedef struct zicomm_ingress zicomm_ingress;
+typedef struct zicomm_egress zicomm_egress;
+typedef struct { uint64_t opaque_words[4]; } zicomm_stream;
+typedef struct { size_t size, alignment; } zicomm_requirements;
+typedef struct { uint32_t id, state; } zicomm_stream_info;
+typedef struct {
+    uint64_t sequence;
+    uint32_t stream_id, payload_len;
+    uint16_t version;
+    uint8_t kind, flags;
+    uint32_t reserved;
+} zicomm_header;
+typedef struct { const uint8_t *data; size_t len; } zicomm_bytes;
+typedef struct { zicomm_header header; zicomm_bytes payload; } zicomm_frame;
+typedef struct { uint64_t sequence; zicomm_bytes bytes; } zicomm_commit;
+
+/*
+ * One owner serializes each session and its coordinators. Pointers refer to
+ * valid, aligned objects and to accessible, stable backing memory. Distinct
+ * live objects, workspaces and output parameters use disjoint storage.
+ * Byte pointers may be NULL only with length zero. Other pointers are required.
+ * Calls leave output values unchanged on failure except documented feed results.
+ */
+uint32_t zicomm_abi_version(void);
+
+/* Header fields use host representation. Set reserved to zero. Decode borrows
+ * the input buffer until the caller changes or releases it. */
+zicomm_status zicomm_frame_size(uint32_t payload_len, size_t *out);
+zicomm_status zicomm_frame_validate(const zicomm_header *header);
+zicomm_status zicomm_frame_encode(const zicomm_header *header, const uint8_t *payload,
+    size_t len, uint8_t *dest, size_t capacity, size_t *written);
+zicomm_status zicomm_frame_decode(const uint8_t *data, size_t len, zicomm_frame *out);
+
+/* Storage queries include the session registry or coordinator metadata.
+ * The caller keeps storage alive through successful release and then invalidates
+ * the object pointer. Lifetime must be nonzero and unique at this address
+ * while any handle from an earlier lifetime can remain. */
+zicomm_status zicomm_session_requirements(uint32_t slots, zicomm_requirements *out);
+zicomm_status zicomm_session_init(void *storage, size_t size, uint32_t slots,
+    uint64_t lifetime, zicomm_session **out);
+zicomm_status zicomm_session_state(zicomm_session *session, uint32_t *out);
+zicomm_status zicomm_session_begin_close(zicomm_session *session);
+zicomm_status zicomm_session_finish_close(zicomm_session *session);
+zicomm_status zicomm_session_fail(zicomm_session *session);
+zicomm_status zicomm_session_release(zicomm_session *session);
+
+/* Stream tokens are copyable local values. Keep their contents opaque.
+ * Finish-close and retire assert that the host has settled external uses. */
+zicomm_status zicomm_stream_open(zicomm_session *session, uint32_t id, zicomm_stream *out);
+zicomm_status zicomm_stream_find(zicomm_session *session, uint32_t id, zicomm_stream *out);
+zicomm_status zicomm_stream_lookup(zicomm_session *session, const zicomm_stream *stream,
+    zicomm_stream_info *out);
+zicomm_status zicomm_stream_begin_close(zicomm_session *session, const zicomm_stream *stream);
+zicomm_status zicomm_stream_finish_close(zicomm_session *session, const zicomm_stream *stream);
+zicomm_status zicomm_stream_fail(zicomm_session *session, const zicomm_stream *stream);
+zicomm_status zicomm_stream_retire(zicomm_session *session, const zicomm_stream *stream);
+
+/* At most one ingress and one egress per session. Feed trusted, or externally
+ * authenticated and integrity-checked bytes only. Retain the unconsumed input
+ * suffix. After feed processes input, consumed and event are set even for EOF,
+ * backpressure and terminal framing errors. Accept borrows payload until settle. */
+zicomm_status zicomm_ingress_requirements(zicomm_requirements *out);
+zicomm_status zicomm_ingress_init(zicomm_session *session, void *storage, size_t size,
+    uint8_t *scratch, size_t capacity, zicomm_ingress **out);
+zicomm_status zicomm_ingress_feed(zicomm_ingress *ingress, const uint8_t *data,
+    size_t len, size_t *consumed, uint32_t *event);
+zicomm_status zicomm_ingress_state(zicomm_ingress *ingress, uint32_t *out, zicomm_status *failure);
+zicomm_status zicomm_ingress_inspect(zicomm_ingress *ingress, zicomm_header *out);
+zicomm_status zicomm_ingress_accept(zicomm_ingress *ingress, zicomm_frame *out);
+zicomm_status zicomm_ingress_settle(zicomm_ingress *ingress);
+zicomm_status zicomm_ingress_finish(zicomm_ingress *ingress);
+zicomm_status zicomm_ingress_release(zicomm_ingress *ingress);
+
+/* Prepare copies the payload. Commit lends immutable bytes until settlement
+ * or failure. The host retains partial-write offsets and releases all readers
+ * before settling or failing the obligation. */
+zicomm_status zicomm_egress_requirements(zicomm_requirements *out);
+zicomm_status zicomm_egress_init(zicomm_session *session, void *storage, size_t size,
+    uint8_t *scratch, size_t capacity, zicomm_egress **out);
+zicomm_status zicomm_egress_prepare(zicomm_egress *egress, const zicomm_stream *stream,
+    uint8_t kind, uint8_t flags, const uint8_t *payload, size_t len);
+zicomm_status zicomm_egress_cancel(zicomm_egress *egress);
+zicomm_status zicomm_egress_commit(zicomm_egress *egress, zicomm_commit *out);
+zicomm_status zicomm_egress_settle(zicomm_egress *egress);
+zicomm_status zicomm_egress_fail(zicomm_egress *egress);
+zicomm_status zicomm_egress_release(zicomm_egress *egress);
+
+enum {
+    ZICOMM_MEMORY = 0, ZICOMM_TCP = 1, ZICOMM_UNIX = 2, ZICOMM_TLS = 3,
+    ZICOMM_HTTP2 = 4, ZICOMM_WS = 5, ZICOMM_WSS = 6
+};
+enum {
+    ZICOMM_ORDERED = 1, ZICOMM_DUPLEX = 2, ZICOMM_WRITE_SHUTDOWN = 4,
+    ZICOMM_AUTH_CAPABLE = 8, ZICOMM_INTEGRITY_CAPABLE = 16,
+    ZICOMM_BACKPRESSURE = 32, ZICOMM_PLATFORM_AVAILABLE = 64,
+    ZICOMM_ZIG_ENGINE_SELECTED = 128
+};
+/* Describes engine capabilities. Authentication readiness is per connection
+ * and must be established by the host transport. The core ABI owns no sockets. */
+zicomm_status zicomm_transport_capabilities(uint32_t kind, uint32_t *out);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

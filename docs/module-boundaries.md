@@ -17,13 +17,13 @@
 ## API surfaces
 
 - The **Zig public API** is the package root. It exposes the `types`, `protocol`, `session`, `stream`, `frame`, `codec`, `ingress`, `egress`, and `transport` namespaces. Session and stream are opaque authorities over caller-owned storage. Session operations expose registered streams through checked handles.
-- The **C ABI** is a future foreign-language surface designed around fixed representations and opaque handles. Its foundational declarations live in `abi`. See [ABI](abi.md).
+- The **C ABI** is a versioned native surface designed around fixed representations and opaque handles. Its foundational declarations live in `abi`. See [ABI](abi.md).
 - **Internal module contracts** are shared by the modules that need them. Internal modules stay outside the package root. Implementation details stay private to their defining Zig files.
 - **Wire-protocol types** will describe byte-level representations. `protocol.Version` is a distinct logical Zig type with a `u32` backing type. Version 1 uses a 16-bit big-endian wire field. See [Wire format](wire-format.md).
 
 ## Dependency direction
 
-The ABI will depend inward on the protocol core. The session layer will coordinate protocol semantics, encoding, framing, security, and logical streams while using the transport contract for I/O. Codec and framing will remain independent of session lifecycle and concrete networking. Transport adapters will depend on the transport contract and their chosen networking implementation. The transport module is independent of protocol authorities and specific networking implementations. Ingress composes frame and session operations. Egress composes codec, frame, protocol, and session operations. Both expose the relevant stream errors. Other current module-level dependencies are `codec` → `frame` → `protocol` → `types`, `session` → `stream` and `frame`, `stream` → `frame`, and `abi` → `types`. Stream state representation is package-private. The `types` module has no dependencies.
+The native ABI depends inward on the protocol core. The session layer will coordinate protocol semantics, encoding, framing, security, and logical streams while using the transport contract for I/O. Codec and framing will remain independent of session lifecycle and concrete networking. Transport adapters will depend on the transport contract and their chosen networking implementation. The transport module is independent of protocol authorities and specific networking implementations. Ingress composes frame and session operations. Egress composes codec, frame, protocol, and session operations. Both expose the relevant stream errors. Other current module-level dependencies are `codec` → `frame` → `protocol` → `types`, `session` → `stream` and `frame`, `stream` → `frame`, and `abi` → `types`. Stream state representation is package-private. The `types` module has no dependencies.
 
 ## Naming
 

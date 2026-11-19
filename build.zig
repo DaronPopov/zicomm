@@ -76,6 +76,72 @@ pub fn build(b: *std.Build) void {
             module.linkSystemLibrary(name, .{ .use_pkg_config = .force, .preferred_link_mode = .dynamic });
     }
 
+    if (target.result.os.tag == .linux or target.result.os.tag == .macos) {
+        const abi_options = b.addOptions();
+        abi_options.addOption(bool, "native", native);
+        abi_options.addOption(bool, "tls", tls or http2);
+        abi_options.addOption(bool, "http2", http2);
+        abi_options.addOption(bool, "websocket", websocket);
+        const abi = b.createModule(.{
+            .root_source_file = b.path("src/abi/native.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .pic = true,
+            .imports = &.{.{ .name = "zicomm", .module = zicomm }},
+        });
+        abi.addOptions("abi_features", abi_options);
+        const static = b.addLibrary(.{ .name = "zicomm", .linkage = .static, .root_module = abi });
+        const shared = b.addLibrary(.{
+            .name = "zicomm",
+            .linkage = .dynamic,
+            .version = .{ .major = 1, .minor = 0, .patch = 0 },
+            .root_module = abi,
+        });
+        shared.bundle_ubsan_rt = false;
+        static.bundle_ubsan_rt = false;
+        const exports = @embedFile("src/abi/exports.txt");
+        var names = std.mem.tokenizeScalar(u8, exports, '\n');
+        var controls: std.ArrayList(u8) = .empty;
+        if (target.result.os.tag == .linux) {
+            controls.appendSlice(b.allocator, "{ global:\n") catch @panic("OOM");
+            while (names.next()) |name|
+                controls.print(b.allocator, "    {s};\n", .{name}) catch @panic("OOM");
+            controls.appendSlice(b.allocator, "local: *; };\n") catch @panic("OOM");
+            shared.setVersionScript(b.addWriteFiles().add("zicomm.map", controls.items));
+        } else {
+            shared.install_name = "@rpath/libzicomm.1.dylib";
+        }
+        const install_static = b.addInstallArtifact(static, .{});
+        const install_shared = b.addInstallArtifact(shared, .{});
+        const install_header = b.addInstallHeaderFile(b.path("include/zicomm/zicomm.h"), "zicomm/zicomm.h");
+        const install = b.step("native-library", "Install the C ABI libraries and headers");
+        for ([_]*std.Build.Step{ &install_static.step, &install_shared.step, &install_header.step }) |step| {
+            install.dependOn(step);
+            b.getInstallStep().dependOn(step);
+        }
+        const qualify_abi = b.addSystemCommand(&.{"sh"});
+        qualify_abi.addFileArg(b.path("tests/abi/qualify.sh"));
+        qualify_abi.addArg(b.install_prefix);
+        qualify_abi.addDirectoryArg(b.path("tests/abi"));
+        qualify_abi.addFileArg(b.path("src/abi/exports.txt"));
+        qualify_abi.step.dependOn(install);
+        b.step("abi-test", "Run native C and C++ ABI qualification").dependOn(&qualify_abi.step);
+        const abi_bench = b.addExecutable(.{
+            .name = "zicomm-abi-bench",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/abi/bench.zig"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+                .imports = &.{.{ .name = "zicomm", .module = zicomm }},
+            }),
+        });
+        abi_bench.root_module.addIncludePath(b.path("include"));
+        abi_bench.root_module.linkLibrary(shared);
+        b.step("abi-bench", "Compare direct Zig and C ABI performance").dependOn(&b.addRunArtifact(abi_bench).step);
+    }
+
     const test_module = b.createModule(.{
         .root_source_file = b.path("tests/root.zig"),
         .target = target,

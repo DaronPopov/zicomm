@@ -4,13 +4,13 @@
 Application → ABI → Protocol Core → Transport Contract → Existing Transport
 ```
 
-The application supplies agent or application logic. The ABI will provide a stable entry point for foreign-language callers. The protocol core will own message semantics, binary encoding, framing, session lifecycle, authentication, encryption, and logical stream multiplexing.
+The application supplies agent or application logic. The versioned [C ABI](abi.md) provides an entry point for native callers. The protocol core will own message semantics, binary encoding, framing, session lifecycle, authentication, encryption, and logical stream multiplexing.
 
 The transport contract describes the byte I/O needed by the host. Optional Linux TCP, Unix IPC, and TLS integrations connect that contract to native byte streams. The underlying networking mechanisms will own connectivity and delivery, while Zicomm will own the meaning and protection of the messages carried over them.
 
 ## Foundational types
 
-Zicomm modules can use `types` for fixed-width integer aliases. This shared layer sits below the protocol and ABI modules and has no Zicomm dependencies. Each domain owns its semantic types, and the future ABI and wire specifications own their boundary representations.
+Zicomm modules can use `types` for fixed-width integer aliases. This shared layer sits below the protocol and ABI modules and has no Zicomm dependencies. Each domain owns its semantic types, and the ABI and wire specifications own their boundary representations.
 
 ## Execution and ownership
 

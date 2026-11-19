@@ -262,3 +262,16 @@ Linux x86_64, Intel Core i7-11700, Zig 0.16.0 ReleaseFast. Each entry uses five 
 | WSS 64 KiB with native continuation fragments | 2,414 | 150.86 | 50.08–53.79 ms |
 
 Median setup was 0.376 ms for WS and 2.388 ms for WSS. The pressure fixture holds receive credit across four extra service turns per read. A would-block result may also reflect the normal asynchronous write completion fence. A separate fragmented-read workload limits adapter reads to 17 bytes. The continuation workload splits each outbound message into two native fragments. These are one-way local exchange measurements, with host service and copy costs included. CPU attribution, network latency and native library memory overhead were outside the measurement.
+
+### Pass 17 native ABI
+
+The ABI benchmark measured 64-byte payloads on Linux x86_64 with Zig 0.16.0. Each row is the median of five 100,000-operation samples after warmup. Matched checksums confirm equivalent observed results. The pipeline uses separate sender and receiver sessions and measures prepare, commit, feed, accept, and both settlements. Setup and teardown are outside the timed region.
+
+| Workload | Debug ns/op (min–max) | ReleaseFast ns/op (min–max) |
+| --- | ---: | ---: |
+| Direct Zig encode | 70.6 (68.7–73.0) | 5.4 (5.1–5.5) |
+| Shared C ABI encode | 128.2 (125.4–128.8) | 7.0 (6.9–7.4) |
+| Direct Zig ingress/egress | 379.4 (377.5–384.6) | 32.3 (31.6–44.6) |
+| Shared C ABI ingress/egress | 576.5 (566.2–589.3) | 39.3 (38.4–40.5) |
+
+The comparison includes shared-library calls, argument and result translation, and the ABI's lifecycle checks. The native surface adds no payload copies to the existing encode and pipeline operations. ReleaseFast direct calls can inline. These batch measurements do not isolate calling convention overhead from optimization or validation.
