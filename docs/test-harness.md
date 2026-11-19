@@ -11,7 +11,6 @@ zig build stress -Doptimize=ReleaseFast
 zig build stress -Doptimize=ReleaseFast -- --workers 2 --cycles 15000
 zig build bench -Doptimize=ReleaseFast -- --extended
 zig build stress -Doptimize=ReleaseFast -- --extended
-zig build harness-build test-build -Dtarget=x86_64-windows -Doptimize=ReleaseFast
 ```
 
 - **Correctness** Both build entry points run the same suite, including the existing wire, receive, stream, and session tests. Harness tests use short fixed workloads and injected failures. Assertions do not use elapsed time or scheduling order.
@@ -75,3 +74,5 @@ zig build stress -Doptimize=ReleaseFast -- --work transport --extended --json
 Use `zig build native-test -Dnative=true -Dtls=true` for real Linux TCP, filesystem IPC, and TLS 1.3 qualification. Use the same options with `zig build test` to include the baseline suite. Native tests use loopback or restricted temporary paths and generate local test credentials. The `native-bench` step uses independent serial processes. Run it with `-Doptimize=ReleaseFast -j1` to avoid concurrent benchmark runs. The ordinary `bench` and `stress` steps continue to exercise the existing in-memory workloads. See [Native transports](native-transports.md).
 
 Pass 15 adds `zig build native-test -Dhttp2=true` and `zig build native-bench -Dhttp2=true -Doptimize=ReleaseFast -j1`. The fixture drives two independently authenticated endpoints over loopback. It exercises CONNECT, frame sequencing, flow-control credit exhaustion and resumption, directional END_STREAM, stream reset, premature TCP closure, and endpoint or TLS identity rejection. Certificate generation is shared by TLS and HTTP/2 suites in a combined build.
+
+Pass 16 adds `zig build native-test -Dwebsocket=true` and the matching `native-bench` selector. It uses actual libwebsockets client and server contexts, a loopback listener and ephemeral certificates for WSS. The same build certificate step supports the TLS, HTTP/2 and WSS suites. See [WebSocket qualification](websocket.md).

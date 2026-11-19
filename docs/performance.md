@@ -243,3 +243,22 @@ Zig 0.16.0 ReleaseFast on Linux x86_64 with an Intel Core i7-11700, mutually aut
 The pressure case gates application reads until the sender sees backpressure. It recorded 5,775 would-block results over five samples. CPU attribution and native library heap overhead were not isolated in this run.
 
 The Pass 14 native benchmarks also ran successfully. The HTTP/2 fixture uses TCP_NODELAY and its own staging and credit policy. These differences prevent a direct estimate of HTTP/2 overhead from the Pass 14 measurements.
+
+### Pass 16 WebSocket and WSS loopback
+
+Linux x86_64, Intel Core i7-11700, Zig 0.16.0 ReleaseFast. Each entry uses five measured samples after warmup. Small samples exchange 4,096 operations with 64-byte payloads and large samples exchange 128 with 64 KiB payloads. WSS uses mutual TLS 1.3. Framed workloads use two interleaved logical streams. The raw workload runs through the same WebSocket adapter without Zicomm framing or sequencing. Setup measures both local contexts through WebSocket readiness, including the TLS handshake where enabled.
+
+| Workload | Median ops/s | Payload MiB/s | Batch min–max |
+| --- | ---: | ---: | ---: |
+| WS raw 64 B | 117,020 | 7.14 | 34.79–36.10 ms |
+| WS framed 64 B | 115,501 | 7.05 | 35.28–35.96 ms |
+| WS framed 64 KiB | 4,696 | 293.50 | 23.84–27.33 ms |
+| WS pressure 64 KiB | 2,805 | 175.33 | 45.19–49.10 ms |
+| WSS raw 64 B | 90,365 | 5.52 | 44.84–46.06 ms |
+| WSS framed 64 B | 86,873 | 5.30 | 45.78–50.02 ms |
+| WSS framed 64 KiB | 3,677 | 229.84 | 34.43–35.50 ms |
+| WSS pressure 64 KiB | 2,408 | 150.51 | 52.35–56.34 ms |
+| WSS 64 B with native continuation fragments | 50,849 | 3.10 | 79.58–84.29 ms |
+| WSS 64 KiB with native continuation fragments | 2,414 | 150.86 | 50.08–53.79 ms |
+
+Median setup was 0.376 ms for WS and 2.388 ms for WSS. The pressure fixture holds receive credit across four extra service turns per read. A would-block result may also reflect the normal asynchronous write completion fence. A separate fragmented-read workload limits adapter reads to 17 bytes. The continuation workload splits each outbound message into two native fragments. These are one-way local exchange measurements, with host service and copy costs included. CPU attribution, network latency and native library memory overhead were outside the measurement.

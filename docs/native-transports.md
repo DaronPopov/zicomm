@@ -1,6 +1,6 @@
 # Native transports
 
-Pass 14 implements and qualifies Linux TCP, filesystem Unix-domain stream sockets, and mutually authenticated TLS 1.3 over TCP. The ports and paths used in qualification are local. Windows core and reference builds remain available. Pass 15 adds Linux [HTTP/2 over mutually authenticated TLS](http2.md). Windows native adapters, QUIC, and WebSocket remain deferred.
+Pass 14 implements and qualifies Linux TCP, filesystem Unix-domain stream sockets, and mutually authenticated TLS 1.3 over TCP. The ports and paths used in qualification are local. Pass 15 adds Linux [HTTP/2 over mutually authenticated TLS](http2.md). Pass 16 qualifies Linux [WebSocket and WSS](websocket.md), with macOS execution unverified. QUIC remains deferred. Windows is outside the current target scope.
 
 ## Build selection
 
@@ -11,7 +11,7 @@ zig build test -Dtls=true
 zig build test -Dhttp2=true
 zig build test -Dnative=true -Dtls=true -Doptimize=ReleaseFast
 zig build native-bench -Dnative=true -Dtls=true -Doptimize=ReleaseFast -j1
-zig build harness-build test-build -Dtarget=x86_64-windows -Doptimize=ReleaseFast
+zig build native-test -Dwebsocket=true
 ```
 
 With all options off, the core package and the bounded memory reference retain their package and link behavior. `-Dnative=true` adds the `zicomm_native` package module for Linux libc sockets, with separate `tcp` and `ipc` entry points. `-Dtls=true` adds `zicomm_tls`, linking system OpenSSL only for consumers of that module. A package consumer selects the desired option when declaring its Zig build dependency and imports that module independently of `zicomm`. TLS requires target-compatible OpenSSL 3.5 or newer 3.x development headers and `pkg-config` metadata for `ssl` and `crypto`. The TLS test and benchmark steps additionally require a POSIX shell and `openssl` CLI. Selection on a non-Linux target fails at build configuration. The build performs no dependency downloads.
@@ -28,9 +28,8 @@ Ordered, reliable, duplex byte delivery is required for every adopted adapter. A
 | Unix IPC | Linux filesystem Unix stream socket, native connection and permission checks qualified | Same native stream operations and independent send shutdown | Unverified. Establish filesystem permissions and verify peer credentials if required before admitting ingress. |
 | TLS | Linux OpenSSL 3.5.5 vendor build, real mutually authenticated TLS 1.3 qualified | Bounded staged nonblocking steps, explicit ciphertext drain, close-notify vs truncation | Both roles verify the configured DNS certificate identity and trust chain. One TLS byte stream per session. [OpenSSL nonblocking guide](https://docs.openssl.org/3.5/man7/ossl-guide-tls-client-non-block/) |
 | QUIC | Deferred. MsQuic v2.6.4 evaluated, local SDK absent | Callback-driven send release, receive credit, more than one native stream available | One native bidirectional stream per session when qualified. OpenSSL 3.5 QUIC is an established alternative, but its event and release integration is also unqualified. [MsQuic stream ownership](https://microsoft.github.io/msquic/msquicdocs/docs/Streams.html) · [OpenSSL 3.5 QUIC](https://openssl-library.org/post/2025-04-08-openssl-35-final-release/) |
-| WebSocket | Deferred. Ubuntu libwebsockets 4.3.5 package candidate, local SDK absent | Service-thread writable callbacks and bounded staging including library prefix space. Graceful connection close. | Flatten binary payloads in order across message and fragment boundaries. Configured WSS or an external trust boundary is required. [libwebsockets source and platforms](https://github.com/warmcat/libwebsockets) · [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455.html) |
+| WebSocket | Linux real WS and WSS qualification. macOS target enabled with runtime unverified. | Callback-serviced bounded staging, exact partial progress, full-connection close | Binary payload mapping, exact endpoint and subprotocol, mutual TLS 1.3 for WSS. [WebSocket integration](websocket.md) |
 | HTTP/2 | Linux implementation and native loopback qualification | Partial DATA exchange, flow control and END_STREAM | Mutually verified TLS with ALPN and one CONNECT stream per session |
-| Windows named pipes | Deferred. Native Windows runtime unavailable | Would require a duplex byte-mode pipe and externally scheduled, bounded I/O. Half-close support must be established. | Configure an appropriate DACL and endpoint identity policy before admitting ingress. [Windows pipe modes](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-type-read-and-wait-modes) |
 | Memory | Pass 13 reference retained and natively tested | Bounded, synchronous, caller-owned rings | Explicit trusted fixture. |
 
 MsQuic is an MIT-licensed active project supporting Windows and Linux. Teardown and cancellation must preserve its buffer ownership through matching send completion. Wrapping `StreamSend` directly as synchronous acceptance of the caller's buffer would violate `Ops`. nghttp2 is MIT licensed and actively releases security fixes. Libwebsockets is primarily MIT licensed with component-specific notices and offers Linux and Windows builds. Only the optional HTTP/2 artifact adds an nghttp2 link dependency. A released version and target build alone cannot establish event admission, thread ownership, or interoperability. [MsQuic execution model](https://microsoft.github.io/msquic/msquicdocs/docs/Execution.html) · [nghttp2 security process](https://github.com/nghttp2/nghttp2/security) · [libwebsockets license](https://github.com/warmcat/libwebsockets/blob/main/LICENSE)
@@ -53,6 +52,6 @@ The memory cursor, session, and stream contracts are unchanged. One Zicomm sessi
 | --- | --- | --- |
 | HTTP/2 | Ubuntu nghttp2 1.68.0-2ubuntu0.2 and OpenSSL 3.5.5-1ubuntu3.7 | Implemented and tested over real Linux loopback using one CONNECT stream per session. See [HTTP/2](http2.md). |
 | QUIC | Microsoft MsQuic v2.6.4 candidate (MIT) | Deferred. The configured package sources supplied no MsQuic SDK. A supported native SDK/build, peer verification, and tests that fence SEND_COMPLETE, received data and final callbacks are still needed. |
-| WebSocket | Ubuntu libwebsockets 4.3.5-3ubuntu1.1 candidate (MIT with static-linking exception) | Deferred. Distribution packages were obtainable. Verified WSS client and server setup, bounded callback staging, writable servicing and receive pause/resume still need implementation and native qualification. |
+| WebSocket | Ubuntu libwebsockets 4.3.5-3ubuntu1.1 (MIT with linking exception) | Linux WS and WSS qualified in Pass 16. See [WebSocket](websocket.md). |
 
 The [MsQuic stream contract](https://microsoft.github.io/msquic/msquicdocs/docs/Streams.html) requires asynchronous ownership and completion tracking. The [libwebsockets write contract](https://libwebsockets.org/lws-api-doc-main/html/lws-write_8h.html) requires writable callbacks and library-specific buffer headroom. Neither engine is linked by the build.

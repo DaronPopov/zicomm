@@ -27,8 +27,8 @@ pub fn run(io: std.Io, comptime name: []const u8, comptime Fixture: type) !void 
             var fixture: Fixture = undefined;
             try fixture.init();
             defer fixture.close();
-            if (work == .frame_pressure) try common.small_send_buffer(fixture.pair.client);
-            const result = try exchange(Fixture, &fixture, io, fixture.sender(), fixture.receiver(), fixture.driver(), fixture.pair, work, len, if (i == 0) 16 else count);
+            if (work == .frame_pressure and @hasField(Fixture, "pair")) try common.small_send_buffer(fixture.pair.client);
+            const result = try exchange(Fixture, &fixture, io, fixture.sender(), fixture.receiver(), fixture.driver(), if (@hasField(Fixture, "pair")) fixture.pair else null, work, len, if (i == 0) 16 else count);
             if (i != 0) {
                 samples[i - 1] = result.ns;
                 checksum +%= result.checksum;
@@ -58,7 +58,7 @@ fn median(samples: *[5]u64) u64 {
     return samples[2];
 }
 
-fn exchange(comptime Fixture: type, fixture: *Fixture, io: std.Io, sender: *z.transport.Adapter, receiver: *z.transport.Adapter, driver: ?common.Driver, pair: common.Pair, work: Work, len: usize, count: usize) !struct { ns: u64, checksum: u64, blocked: usize } {
+fn exchange(comptime Fixture: type, fixture: *Fixture, io: std.Io, sender: *z.transport.Adapter, receiver: *z.transport.Adapter, driver: ?common.Driver, pair: ?common.Pair, work: Work, len: usize, count: usize) !struct { ns: u64, checksum: u64, blocked: usize } {
     var tx_storage: z.session.Storage = .{};
     var rx_storage: z.session.Storage = .{};
     var tx_slots: [2]z.session.Slot = undefined;
@@ -121,7 +121,13 @@ fn exchange(comptime Fixture: type, fixture: *Fixture, io: std.Io, sender: *z.tr
                             try ingress.settle();
                         }
                     }
-                    if (@hasDecl(Fixture, "credit")) {
+                    if (@hasDecl(Fixture, "credit_chunk")) {
+                        if (work == .frame_pressure) {
+                            // Deliberately retain one callback across extra service turns.
+                            for (0..4) |_| try common.Driver.drive(driver);
+                        }
+                        try fixture.credit_chunk(n);
+                    } else if (@hasDecl(Fixture, "credit")) {
                         if (raw) {
                             try fixture.credit(n);
                         } else if (received + n == bytes.len) {
@@ -140,11 +146,13 @@ fn exchange(comptime Fixture: type, fixture: *Fixture, io: std.Io, sender: *z.tr
             } else {
                 idle += 1;
                 if (idle == 100) return error.BenchmarkStalled;
-                var poll = [_]c.struct_pollfd{
-                    .{ .fd = pair.client, .events = @intCast(c.POLLIN | (if (write.complete()) @as(c_int, 0) else c.POLLOUT)), .revents = 0 },
-                    .{ .fd = pair.server, .events = c.POLLIN, .revents = 0 },
-                };
-                if (c.poll(&poll, poll.len, 1000) <= 0) return error.PollTimeout;
+                if (pair) |fds| {
+                    var poll = [_]c.struct_pollfd{
+                        .{ .fd = fds.client, .events = @intCast(c.POLLIN | (if (write.complete()) @as(c_int, 0) else c.POLLOUT)), .revents = 0 },
+                        .{ .fd = fds.server, .events = c.POLLIN, .revents = 0 },
+                    };
+                    if (c.poll(&poll, poll.len, 1000) <= 0) return error.PollTimeout;
+                }
             }
         }
         if (!raw) try egress.settle_handoff();

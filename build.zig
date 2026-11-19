@@ -61,6 +61,21 @@ pub fn build(b: *std.Build) void {
     if (http2_module) |module|
         module.linkSystemLibrary("libnghttp2", .{ .use_pkg_config = .force, .preferred_link_mode = .dynamic });
 
+    const websocket = b.option(bool, "websocket", "Enable libwebsockets with OpenSSL") orelse false;
+    if (websocket and target.result.os.tag != .linux and target.result.os.tag != .macos)
+        @panic("WebSocket supports Linux and macOS targets");
+    const websocket_module = if (websocket) b.addModule("zicomm_websocket", .{
+        .root_source_file = b.path("src/transport/websocket/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "zicomm", .module = zicomm }},
+    }) else null;
+    if (websocket_module) |module| {
+        for ([_][]const u8{ "libwebsockets", "ssl", "crypto" }) |name|
+            module.linkSystemLibrary(name, .{ .use_pkg_config = .force, .preferred_link_mode = .dynamic });
+    }
+
     const test_module = b.createModule(.{
         .root_source_file = b.path("tests/root.zig"),
         .target = target,
@@ -88,8 +103,8 @@ pub fn build(b: *std.Build) void {
 
     const engines_bench = b.step("native-bench", "Measure selected native transports on loopback");
     const engines_step = b.step("native-test", "Run selected native transport qualification");
-    if (!native and !tls and !http2) {
-        const missing = b.addFail("select -Dnative=true, -Dtls=true or -Dhttp2=true to qualify Linux transports");
+    if (!native and !tls and !http2 and !websocket) {
+        const missing = b.addFail("select -Dnative=true, -Dtls=true, -Dhttp2=true or -Dwebsocket=true to qualify native transports");
         engines_bench.dependOn(&missing.step);
         engines_step.dependOn(&missing.step);
     }
@@ -97,8 +112,9 @@ pub fn build(b: *std.Build) void {
         .{ .module = native_module, .name = "native" },
         .{ .module = if (tls) tls_module else null, .name = "tls" },
         .{ .module = http2_module, .name = "http2" },
+        .{ .module = websocket_module, .name = "websocket" },
     };
-    const tls_fixtures = if (tls_module != null) fixtures: {
+    const tls_fixtures = if (tls_module != null or websocket) fixtures: {
         const certs = b.addSystemCommand(&.{"sh"});
         certs.has_side_effects = true;
         certs.addFileArg(b.path("tests/native/certs.sh"));
@@ -118,7 +134,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "engine", .module = module },
             },
         });
-        if (module == tls_module or module == http2_module) root.addOptions("tls_fixtures", tls_fixtures.?);
+        if (module == tls_module or module == http2_module or module == websocket_module) root.addOptions("tls_fixtures", tls_fixtures.?);
         if (http2_module != null and module == http2_module.?) root.addImport("zicomm_tls", tls_module.?);
         const bench = b.addExecutable(.{
             .name = b.fmt("zicomm-{s}-bench", .{engine.name}),

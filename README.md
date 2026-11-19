@@ -4,7 +4,7 @@ Zicomm is a Zig project for a planned transport-agnostic, binary, encrypted comm
 
 ## Build
 
-Use Zig 0.16.0. The project has no third-party dependencies.
+Use Zig 0.16.0. The default build has no third-party dependencies. Linux is the native qualification platform, and macOS is a portability target for WebSocket. Windows is outside the current target scope.
 
 ```sh
 zig build
@@ -41,3 +41,5 @@ Use `-- --json` for raw samples and `-- --extended` for longer measurements. Str
 Linux TCP, Unix-domain stream sockets, and mutually authenticated TLS 1.3 are optional. Enable native socket qualification with `-Dnative=true` and OpenSSL qualification with `-Dtls=true`. The default build retains the bounded memory reference. See the [native transport setup and qualification matrix](docs/native-transports.md).
 
 On Linux, `-Dhttp2=true` selects the optional nghttp2 CONNECT adapter over mutually authenticated TLS. See [HTTP/2 setup and ownership](docs/http2.md) and the [native transport capability matrix](docs/native-transports.md).
+
+On Linux and macOS, `-Dwebsocket=true` selects the optional libwebsockets adapter for trusted loopback WS and mutually authenticated WSS. See [WebSocket setup, security and qualification](docs/websocket.md).

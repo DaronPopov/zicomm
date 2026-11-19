@@ -74,3 +74,5 @@ The host serializes calls to each egress coordinator and its session authority. 
 The host schedules each read, write, shutdown, and close. It pauses reads while ingress holds a pending or accepted frame and preserves the exact write offset while the adapter reports backpressure. The adapter adds no worker or protocol scheduling. Concurrent qualification assigns each worker its own adapter contexts, ring buffers, cursors, and protocol authorities. See [Transport adapter contract](architecture.md#transport-adapter-contract).
 
 The [HTTP/2 driver](http2.md) is progressed by one host owner. Its nghttp2 callbacks run on that owner during the library call. The host chooses readiness and deadline scheduling, including when to resume ingress and return receive credit.
+
+One owner advances each [WebSocket connection](websocket.md), including callbacks, adapter access and destruction. libwebsockets invokes callbacks during the host's service turn. Socket readiness and temporary receive suspension never grant another owner access to session state.

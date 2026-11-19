@@ -75,3 +75,5 @@ The host owns the adapter lifecycle and runs callbacks synchronously under one o
 Successful adoption transfers the descriptor to the selected engine. The owner releases an unbound connection through engine deinit or a bound connection through adapter close. TLS retains only its private staging buffers across OpenSSL retries. The host drives pending ciphertext and settles or fails protocol obligations separately. See [Native transports](native-transports.md).
 
 The [HTTP/2 driver](http2.md) owns the TLS connection after adoption and copies accepted writes into bounded transport storage. Unread and host-held receive bytes both count against its window. The host returns credit after the related ingress storage has settled and retains responsibility for outstanding committed egress obligations on transport failure.
+
+A [WebSocket connection](websocket.md) owns one bounded outbound prefix and one inbound callback buffer. Write progress waits for the library's writable confirmation and buffered-tail drain. On receive, the host retains any cursor suffix and returns credit after it releases those bytes under the ingress contract.

@@ -127,3 +127,5 @@ Native QUIC and HTTP/2 streams are distinct from Zicomm logical streams. Mapping
 The in-memory reference uses two caller-owned bounded rings and copies accepted prefixes. It supports fixed per-call limits, initial blocked calls, and read or write byte budgets that fail the link on the next nonempty operation after the budget is exhausted. Orderly write shutdown and close permit accepted outbound bytes to drain to EOF in this reference. The memory adapter borrows both rings exclusively and requires disjoint callback buffers. It models no network latency, buffering guarantees from real adapters, or background execution.
 
 The optional [HTTP/2 adapter](http2.md) tunnels one session through one CONNECT stream over verified TLS. Native HTTP/2 DATA boundaries and stream identifiers stay within the adapter. The host drives progress and returns receive credit after the corresponding ingress bytes settle.
+
+The optional [WebSocket adapter](websocket.md) presents the ordered bytes of binary messages to Zicomm. The host owns the libwebsockets service turn. Endpoint admission fixes the path and subprotocol, and WSS gates readiness on mutually verified TLS 1.3.
