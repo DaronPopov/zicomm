@@ -7,9 +7,15 @@ pub fn build(b: *std.Build) void {
     const types = b.createModule(.{
         .root_source_file = b.path("src/types/root.zig"),
     });
+    const stream_data = b.createModule(.{
+        .root_source_file = b.path("src/stream/data.zig"),
+    });
     const zicomm = b.addModule("zicomm", .{
         .root_source_file = b.path("src/root.zig"),
-        .imports = &.{.{ .name = "types", .module = types }},
+        .imports = &.{
+            .{ .name = "types", .module = types },
+            .{ .name = "stream_data", .module = stream_data },
+        },
         .target = target,
         .optimize = optimize,
     });
@@ -20,6 +26,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "zicomm", .module = zicomm }},
     });
+    test_module.addImport("stream_data", stream_data);
     test_module.addImport("abi", b.createModule(.{
         .root_source_file = b.path("src/abi/root.zig"),
         .imports = &.{.{ .name = "types", .module = types }},

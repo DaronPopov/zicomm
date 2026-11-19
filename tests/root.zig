@@ -70,4 +70,5 @@ test "foundational types preserve Pass 02 representations" {
 comptime {
     _ = @import("wire.zig");
     _ = @import("receive.zig");
+    _ = @import("stream.zig");
 }

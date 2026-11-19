@@ -7,7 +7,7 @@ Each logical stream has an independent ordering domain. Successful stream commit
 | Submission | When a producer offers work. Concurrent producers may have no common submission order. |
 | Admission | When a domain accepts work under its resource and authority limits. |
 | Serialization | When workspaces produce encoded bytes. Completion can differ from submission and admission. |
-| Frame commit | When the stream owner commits a prepared message and its frame work to the canonical sequence. Representation and fragmentation are deferred. |
+| Frame commit | When the stream owner assigns a prepared message its canonical sequence. Framing uses that sequence in the final header. Fragmentation is deferred. |
 | Transport delivery | The delivery order supplied by the adapter and underlying reliable transport. Send eligibility and receive admission preserve same-stream order even if work elsewhere finishes out of order. |
 | Application execution | The stream dispatch boundary exposes admitted messages in canonical order. Application tasks may start or run independently after that boundary under application control. |
 | Application completion | When application work finishes. Completion may differ from the order in which messages were exposed. |
@@ -46,3 +46,7 @@ Reliable transport
 The host receives bytes under admission and supplies a bounded view to framing. Framing may inspect the minimum bounded envelope needed to assemble and authenticate a candidate. Envelope fields remain untrusted and cannot authorize allocation, stream mutation, or dispatch. The eventual security profile establishes where authentication falls relative to deeper parsing. Protected data must satisfy the profile's authentication checks and applicable structural and semantic validation before untrusted operations become dispatchable. Decode uses admitted workspaces. Routing resolves a validated wire identity through the session authority, then offers the candidate to its stream owner for ordered admission and dispatch.
 
 Independent streams and independent workspaces can progress concurrently. Coordination is scoped to the state being changed, including a stream sequence, session lifecycle, security authority, or shared transport. The model requires neither a global mutex nor a single serialization worker.
+
+## Directional sequence state
+
+Each stream authority assigns outbound positions and verifies inbound positions independently. Both directions start at zero and advance by one on success. Inspecting an eligible sequence does not reserve it. Sequence mismatches on the receiving stream fail the authority, and sequence exhaustion never wraps. The host serializes calls for each authority. See [Stream lifecycle](stream-lifecycle.md).

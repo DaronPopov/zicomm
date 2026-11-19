@@ -45,3 +45,7 @@ Queue structures, credits, limits, and retry schedules are deferred.
 ## Receive buffer ownership
 
 One owner operates each `frame.Receiver` and grants it exclusive access to caller-provided payload storage. The receiver is single-owner state and must never be used through independent copies sharing storage. While a frame is published, consumers have read-only views. The owner calls settlement only after all consumers release their views. The payload allocation remains live throughout the borrow. EOF and reset preserve the outstanding frame until settlement. See [Incremental receive](wire-format.md#incremental-receive).
+
+## Stream authority
+
+The host gives each stream authority exclusive, stable backing storage. Commit and ordered admission change only stream metadata. The receiver and downstream consumers keep their own payload lifetimes. Closing fences new work. The owner confirms settlement of previously committed or admitted work before closing, and failure leaves outstanding resource settlement with the respective owners. See [Stream lifecycle](stream-lifecycle.md).

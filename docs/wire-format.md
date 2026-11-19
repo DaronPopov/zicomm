@@ -22,7 +22,7 @@ The maximum payload is **65,536 bytes (64 KiB)** and the largest complete frame 
 - `codec.decode(buf)` consumes exactly one full frame, copies the header fields by value, and borrows the payload as a read-only slice. The caller holds the allocation live and the borrowed bytes immutable for the lifetime of the view.
 - Callers provide admitted storage and retain responsibility for lifetimes. The codec allocates no memory, retains no state, and exercises no session or stream authority.
 
-Successful stream commit establishes canonical message order. The codec reads and writes the supplied stream ID and sequence values without assigning a position, resolving an ID, checking sequence progression, or committing work. Initial sequence policy, rollover, fragmentation, and loss or shutdown handling are deferred.
+Successful stream commit establishes canonical message order. The codec reads and writes the supplied stream ID and sequence values without assigning a position, resolving an ID, checking sequence progression, or committing work. The stream authority starts each direction at sequence zero, advances by one on success, and forbids rollover. Fragmentation and delivery recovery are deferred. See [Stream lifecycle](stream-lifecycle.md).
 
 **Frames are neither encrypted nor authenticated.** Structural validation only establishes that bytes match this layout. Peer identity, operation authorization, and handling of untrusted operations require later protocol layers. Transport, session execution, and application dispatch are deferred.
 
