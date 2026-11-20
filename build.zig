@@ -157,11 +157,10 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/abi/root.zig"),
         .imports = &.{.{ .name = "types", .module = types }},
     }));
-    for ([_][]const u8{"security"}) |name| {
-        test_module.addImport(name, b.createModule(.{
-            .root_source_file = b.path(b.fmt("src/{s}/root.zig", .{name})),
-        }));
-    }
+    test_module.addImport("security", b.createModule(.{
+        .root_source_file = b.path("src/security/root.zig"),
+        .imports = &.{.{ .name = "zicomm", .module = zicomm }},
+    }));
 
     const module_tests = b.addTest(.{ .root_module = test_module });
     b.step("test-build", "Compile the qualification tests without running them").dependOn(&module_tests.step);

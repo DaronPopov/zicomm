@@ -77,6 +77,7 @@ comptime {
     _ = @import("ingress.zig");
     _ = @import("egress.zig");
     _ = @import("transport.zig");
+    _ = @import("security.zig");
     _ = @import("harness/transport.zig");
     _ = @import("harness/metrics.zig");
     _ = @import("harness/runner.zig");
