@@ -176,6 +176,10 @@ Each session uses one ordered byte carrier. Native HTTP/2 stream IDs stay separa
 
 The in-memory reference uses two caller-owned bounded rings and copies accepted prefixes. It supports fixed per-call limits, initial blocked calls, and read or write byte budgets that fail the link on the next nonempty operation after the budget is exhausted. Orderly write shutdown and close permit accepted outbound bytes to drain to EOF in this reference. The memory adapter borrows both rings exclusively and requires disjoint callback buffers. It models no network latency, buffering guarantees from real adapters, or background execution.
 
+## Optional authorization boundary
+
+The independent security module provides guards for stream admission, outbound commitment, and inbound acceptance. The serialized host supplies current evidence and policy, and the guard delegates an allowed operation to the original session or coordinator before returning. The existing session remains the single authority for handles and sequencing. Pending ingress can be explicitly abandoned into terminal failure. Accepted and committed borrows retain their normal settlement rules. Direct protocol entry points remain available to trusted hosts. [Security and guarded operations](security.md#session-owned-enforcement)
+
 ## Zig module boundaries
 
 | Layer | Responsibility |

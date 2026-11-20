@@ -103,6 +103,14 @@ pub const Ingress = opaque {
         return pending.value;
     }
 
+    /// Abandon an unaccepted frame and stop parsing this ordered carrier.
+    /// The owner decides how to fail the connection and session.
+    pub fn abandon_pending(self: *Ingress) error{NoPendingFrame}!void {
+        const inner = self.data();
+        if (inner.state != .pending) return error.NoPendingFrame;
+        inner.state = .{ .failed = error.Failed };
+    }
+
     /// Call after all readers of the accepted payload have released it.
     pub fn settle(self: *Ingress) Error!void {
         const inner = self.data();

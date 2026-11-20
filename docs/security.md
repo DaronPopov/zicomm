@@ -1,6 +1,6 @@
 # Peer identity and authorization
 
-The independent Zig `security` module evaluates transport verification state, host-attested peer identity evidence, and explicit application policy. It has no allocator or persistent state. The `zicomm` root exports remain unchanged.
+The independent Zig `security` module evaluates transport verification state, host-attested peer identity evidence, and explicit application policy. It also exposes guarded protocol operations for the serialized session owner. It has no allocator or persistent state. The `zicomm` root exports remain unchanged.
 
 ## Transport and evidence
 
@@ -66,6 +66,36 @@ Each rule specifies a DNS selector, one operation (`open_stream`, `send_frame`, 
 
 A revision is a nonzero application-managed identifier. Publish a newly validated snapshot with a new revision when rules change, using a serialized owner or synchronized publication. The revision offers diagnostics and carries no integrity or freshness proof. Each decision describes a specific transport, policy and operation snapshot. Use it only in that current context and re-evaluate after transport, connection, or policy changes. An old allowed result is not a durable capability.
 
-SEC-02 installs no enforcement in `Session`, `Ingress`, or `Egress`. SEC-03 must define enforcement before stream admission, receive acceptance, or outbound commitment as appropriate, along with quotas, reservations and release on failure. Integration must show that denial leaves sequencing and ownership intact and that policy replacement and transport failure fence new work without silently releasing existing borrows.
+## Session-owned enforcement
+
+The independent `security.guard` module checks one operation and immediately delegates to the existing protocol authority. Applications using the guard import `src/security/root.zig` as a separate Zig module wired to the same `zicomm` module instance, as the test build does.
+
+| Guard | Authorization | Existing mutation |
+| --- | --- | --- |
+| `admit_stream` | `open_stream` | `Session.admit_stream` |
+| `commit_prepared` | `send_frame` | `Egress.commit_prepared` |
+| `accept_pending` | `receive_frame` | `Ingress.accept_pending` |
+
+The host holds the existing serialized ownership boundary across snapshot acquisition, evaluation, and mutation. It obtains the live transport state and matching evidence for the same connection and reads the current immutable policy under that boundary. The guard calls SEC-02 on each operation and invokes the target only on allowance. There are no callbacks between check and use. A missing policy or denied check returns a typed error before any protocol mutation. Original operation errors pass through after allowance. The session owns all streams, sequences, and lifecycles. Ingress and egress retain their existing workspaces and obligations. The guard stores no session state, registry, counters, or authorization decisions.
+
+```zig
+// Under the existing serialized owner, after reserving consumer capacity.
+// Ingress.feed still requires trusted or verified, integrity-checked bytes.
+const frame = try security.guard.accept_pending(.{
+    .state = connection.security(),
+    .evidence = .{ .tls_verified_dns = verified_expected_name },
+    .policy = current_policy,
+}, ingress);
+consume(frame.payload); // This synchronous consumer releases its view on return.
+try ingress.settle();
+```
+
+Keep evidence bytes and policy storage live and unchanged through the call. The host must associate the configured DNS name with the connection that actually verified it. The guard cannot prove that association. To replace a policy, validate it in distinct storage, publish the pointer under the existing owner, and keep the old snapshot live until its readers finish. Subsequent calls must supply the new snapshot. A revision carries no freshness proof. A reconnect requires current evidence for that connection and cannot inherit an earlier decision or outstanding obligations.
+
+Denied egress remains prepared until the owner cancels it or explicitly attempts a later commitment with current authorization. Denied ingress remains pending, blocks further feed, and publishes no payload borrow. The owner may explicitly attempt later acceptance if the carrier and stream remain valid. To abandon a pending frame, call `Ingress.abandon_pending` and terminate parsing of that ordered carrier. This operation enters terminal ingress failure without consuming sequence or failing the session. Further feed consumes zero bytes and reports failure. The owner handles carrier and session failure explicitly.
+
+Cleanup remains available after denial or transport failure. Release accepted readers before `settle`, and release committed byte views before `settle_handoff` or `fail_committed`. Transport failure fences new guarded work when reported to the guard. It leaves existing obligations and handles live until the owner performs the established cleanup. Terminal retirement still relies on the owner's settlement confirmation.
+
+Direct Zig session and coordinator operations and the existing C ABI and Python interfaces remain trusted-host paths. Applications requiring authorization must route the relevant operations through the guard and keep these direct entry points within the trusted host. SEC-03 adds no quota system and performs no independent certificate or application-user verification.
 
 [Native TLS adapter](native-transports.md#ownership-and-host-scheduling)

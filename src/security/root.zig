@@ -10,3 +10,5 @@ pub const Rule = @import("policy.zig").Rule;
 pub const Policy = @import("policy.zig").Policy;
 pub const AuthorizationDecision = @import("authorization.zig").AuthorizationDecision;
 pub const authorize = @import("authorization.zig").authorize;
+
+pub const guard = @import("guard.zig");
