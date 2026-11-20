@@ -1,6 +1,7 @@
 const std = @import("std");
 const z = @import("zicomm");
 const builtin = @import("builtin");
+const security = @import("security");
 const features = @import("abi_features");
 
 const Status = enum(i32) {
@@ -21,10 +22,24 @@ const Status = enum(i32) {
     not_found = 14,
     exhausted = 15,
     conflict = 16,
+    missing_policy = 17,
+    transport_not_authenticated = 18,
+    identity_unavailable = 19,
+    identity_invalid = 20,
+    no_matching_rule = 21,
+    explicit_deny = 22,
 };
 
 fn status(err: anyerror) Status {
     return switch (err) {
+        error.MissingPolicy => .missing_policy,
+        error.TransportNotAuthenticated => .transport_not_authenticated,
+        error.IdentityUnavailable => .identity_unavailable,
+        error.IdentityInvalid => .identity_invalid,
+        error.NoMatchingRule => .no_matching_rule,
+        error.ExplicitDeny => .explicit_deny,
+        error.InvalidRevision, error.InvalidDnsName, error.InvalidOperation, error.InvalidEffect => .invalid_argument,
+        error.TooManyRules => .capacity,
         error.InvalidLifetime, error.InvalidSlot, error.OverlappingBuffers => .invalid_argument,
         error.RegistryFull, error.OutputTooSmall, error.InsufficientStorage => .capacity,
         error.StaleHandle => .stale_handle,
@@ -179,7 +194,7 @@ fn binding(session: *Session, memory: Region, bytes: Region) ?Binding {
 }
 
 export fn zicomm_abi_version() u32 {
-    return 0x01000000;
+    return 0x01010000;
 }
 
 export fn zicomm_frame_size(payload_len: u32, out: ?*usize) Status {
@@ -393,7 +408,15 @@ export fn zicomm_ingress_accept(object: ?*Ingress, out: ?*Frame) Status {
     const result = out orelse return .invalid_argument;
     if (self.state == failed) return self.failure;
     if (self.state != pending) return .invalid_state;
-    const value = self.engine.accept_pending() catch |err| {
+    return accept_result(self, result, self.engine.accept_pending());
+}
+
+fn accept_result(self: *Ingress, result: *Frame, operation: anytype) Status {
+    const value = operation catch |err| {
+        const failure = status(err);
+        if (@intFromEnum(failure) >= @intFromEnum(Status.missing_policy) and
+            @intFromEnum(failure) <= @intFromEnum(Status.explicit_deny)) return failure;
+        if (self.state != pending) return failure;
         self.state = failed;
         self.session.inbound_id = null;
         self.failure = status(err);
@@ -446,7 +469,11 @@ export fn zicomm_egress_prepare(object: ?*Egress, key: ?*const Key, kind: u8, fl
 export fn zicomm_egress_commit(object: ?*Egress, out: ?*Commit) Status {
     const self = object orelse return .invalid_argument;
     const result = out orelse return .invalid_argument;
-    const value = self.engine.commit_prepared() catch |err| return status(err);
+    return commit_result(self, result, self.engine.commit_prepared());
+}
+
+fn commit_result(self: *Egress, result: *Commit, operation: anytype) Status {
+    const value = operation catch |err| return status(err);
     self.session.outbound_key = self.prepared;
     result.* = .{ .sequence = value.sequence, .bytes = .from(value.bytes) };
     return .ok;
@@ -563,5 +590,164 @@ export fn zicomm_egress_fail(object: ?*Egress) Status {
     const self = object orelse return .invalid_argument;
     self.engine.fail_committed() catch |err| return status(err);
     self.session.outbound_key = null;
+    return .ok;
+}
+
+const Evidence = extern struct { state: u32, kind: u32, dns: Bytes };
+const Identity = extern struct { kind: u32, len: u32, dns: [253]u8 };
+const Rule = extern struct { dns: Bytes, operation: u32, effect: u32 };
+const SecurityContext = extern struct { evidence: Evidence, policy: ?*align(1) const security.Policy.Storage };
+const Authorization = extern struct { revision: u64, outcome: Status };
+
+fn aligned(comptime P: type, ptr: anytype) ?P {
+    const value = ptr orelse return null;
+    const T = @typeInfo(P).pointer.child;
+    if (@intFromPtr(value) % @alignOf(T) != 0 or Region.init(ptr, @sizeOf(T)) == null) return null;
+    return @alignCast(value);
+}
+
+fn evidence_value(raw: Evidence) ?struct { z.transport.PeerSecurity, security.Evidence } {
+    const peer: z.transport.PeerSecurity = switch (raw.state) {
+        0 => .unverified,
+        1 => .handshaking,
+        2 => .authenticated_integrity,
+        3 => .failed,
+        else => return null,
+    };
+    const dns = input(raw.dns.data, raw.dns.len) orelse return null;
+    return .{ peer, switch (raw.kind) {
+        0 => if (dns.len == 0) .unavailable else return null,
+        1 => .{ .tls_verified_dns = dns },
+        else => return null,
+    } };
+}
+
+fn context_value(raw: *const SecurityContext, out: Region, session: ?*const Session) ?security.guard.Context {
+    const context_region = Region.init(@as(?*const SecurityContext, raw), @sizeOf(SecurityContext)) orelse return null;
+    const dns = Region.init(raw.evidence.dns.data, raw.evidence.dns.len) orelse return null;
+    const backing = Region.init(raw.policy, if (raw.policy != null) @sizeOf(security.Policy.Storage) else 0) orelse return null;
+    for ([_]Region{ context_region, dns, backing }) |region| {
+        if (out.overlaps(region)) return null;
+        if (session) |owner| if (owner.overlaps(region) or owner.overlaps(out)) return null;
+    }
+    const state_value, const evidence = evidence_value(raw.evidence) orelse return null;
+    return .{
+        .state = state_value,
+        .evidence = evidence,
+        .policy = if (raw.policy != null)
+            @as(*const security.Policy, @ptrCast(aligned(*const security.Policy.Storage, raw.policy) orelse return null))
+        else
+            null,
+    };
+}
+
+export fn zicomm_identity_evaluate(evidence: ?*align(1) const Evidence, out: ?*align(1) Identity) Status {
+    const raw = aligned(*const Evidence, evidence) orelse return .invalid_argument;
+    const result = aligned(*Identity, out) orelse return .invalid_argument;
+    const dst = Region.init(out, @sizeOf(Identity)) orelse return .invalid_argument;
+    if (dst.overlaps(Region.init(evidence, @sizeOf(Evidence)) orelse return .invalid_argument) or
+        dst.overlaps(Region.init(raw.dns.data, raw.dns.len) orelse return .invalid_argument)) return .invalid_argument;
+    const peer, const value = evidence_value(raw.*) orelse return .invalid_argument;
+    const decision = security.evaluate(peer, value);
+    switch (decision) {
+        .rejected => |reason| return switch (reason) {
+            .transport_not_authenticated => .transport_not_authenticated,
+            .evidence_unavailable => .identity_unavailable,
+            .invalid_dns_name => .identity_invalid,
+        },
+        .accepted => |*identity| {
+            const name = identity.dns_name();
+            var copied: Identity = .{ .kind = 1, .len = @intCast(name.len), .dns = @splat(0) };
+            @memcpy(copied.dns[0..name.len], name);
+            result.* = copied;
+            return .ok;
+        },
+    }
+}
+
+export fn zicomm_policy_requirements(out: ?*align(1) Requirement) Status {
+    return requirements(security.Policy.Storage, aligned(*Requirement, out));
+}
+
+export fn zicomm_policy_init(memory: ?[*]u8, len: usize, revision: u64, rules: ?[*]align(1) const Rule, count: usize, out: ?*align(1) *const security.Policy) Status {
+    const result = aligned(**const security.Policy, out) orelse return .invalid_argument;
+    if (memory == null) return .invalid_argument;
+    if (count > security.Policy.max_rules or len < @sizeOf(security.Policy.Storage)) return .capacity;
+    const storage = fit(security.Policy.Storage, memory, len, @sizeOf(security.Policy.Storage)) orelse return .invalid_argument;
+    const backing = Region.init(memory, len).?;
+    const dst = Region.init(out, @sizeOf(*const security.Policy)) orelse return .invalid_argument;
+    const table = Region.init(rules, @sizeOf(Rule) * count) orelse return .invalid_argument;
+    if (backing.overlaps(dst) or backing.overlaps(table) or dst.overlaps(table) or table.start % @alignOf(Rule) != 0) return .invalid_argument;
+    var converted: [security.Policy.max_rules]security.Rule = undefined;
+    if (count != 0) {
+        const entries: [*]const Rule = @alignCast(rules.?);
+        for (entries[0..count], converted[0..count]) |rule, *target| {
+            const dns = Region.init(rule.dns.data, rule.dns.len) orelse return .invalid_argument;
+            if (backing.overlaps(dns) or dst.overlaps(dns)) return .invalid_argument;
+            target.* = .{
+                .dns_name = input(rule.dns.data, rule.dns.len).?,
+                .operation = @enumFromInt(std.math.cast(u8, rule.operation) orelse return .invalid_argument),
+                .effect = @enumFromInt(std.math.cast(u8, rule.effect) orelse return .invalid_argument),
+            };
+        }
+    }
+    result.* = security.Policy.init(storage, revision, converted[0..count]) catch |err| return status(err);
+    return .ok;
+}
+
+export fn zicomm_authorize(context: ?*align(1) const SecurityContext, operation: u32, out: ?*align(1) Authorization) Status {
+    const result = aligned(*Authorization, out) orelse return .invalid_argument;
+    const raw = aligned(*const SecurityContext, context) orelse return .invalid_argument;
+    const ctx = context_value(raw, Region.init(out, @sizeOf(Authorization)) orelse return .invalid_argument, null) orelse return .invalid_argument;
+    const policy = ctx.policy orelse return .missing_policy;
+    const decision = security.authorize(ctx.state, ctx.evidence, policy, @enumFromInt(std.math.cast(u8, operation) orelse return .invalid_argument));
+    const outcome: Status = switch (decision.outcome) {
+        .allowed => .ok,
+        .denied => |reason| switch (reason) {
+            .transport_not_authenticated => .transport_not_authenticated,
+            .identity_unavailable => .identity_unavailable,
+            .identity_invalid => .identity_invalid,
+            .no_matching_rule => .no_matching_rule,
+            .explicit_deny => .explicit_deny,
+            .invalid_operation => return .invalid_argument,
+        },
+    };
+    result.* = .{ .revision = decision.policy_revision, .outcome = outcome };
+    return .ok;
+}
+
+fn guarded_context(raw: ?*align(1) const SecurityContext, out: anytype, comptime T: type, session: *const Session) ?security.guard.Context {
+    return context_value(aligned(*const SecurityContext, raw) orelse return null, Region.init(out, @sizeOf(T)) orelse return null, session);
+}
+
+export fn zicomm_stream_open_guarded(object: ?*align(1) Session, id: u32, context: ?*align(1) const SecurityContext, out: ?*align(1) Key) Status {
+    const self = aligned(*Session, object) orelse return .invalid_argument;
+    const result = aligned(*Key, out) orelse return .invalid_argument;
+    const ctx = guarded_context(context, out, Key, self) orelse return .invalid_argument;
+    if (id == 0) return .invalid_argument;
+    result.* = .from(security.guard.admit_stream(ctx, self.engine, id) catch |err| return status(err));
+    return .ok;
+}
+
+export fn zicomm_egress_commit_guarded(object: ?*align(1) Egress, context: ?*align(1) const SecurityContext, out: ?*align(1) Commit) Status {
+    const self = aligned(*Egress, object) orelse return .invalid_argument;
+    const result = aligned(*Commit, out) orelse return .invalid_argument;
+    const ctx = guarded_context(context, out, Commit, self.session) orelse return .invalid_argument;
+    return commit_result(self, result, security.guard.commit_prepared(ctx, self.engine));
+}
+
+export fn zicomm_ingress_accept_guarded(object: ?*align(1) Ingress, context: ?*align(1) const SecurityContext, out: ?*align(1) Frame) Status {
+    const self = aligned(*Ingress, object) orelse return .invalid_argument;
+    const result = aligned(*Frame, out) orelse return .invalid_argument;
+    const ctx = guarded_context(context, out, Frame, self.session) orelse return .invalid_argument;
+    return accept_result(self, result, security.guard.accept_pending(ctx, self.engine));
+}
+
+export fn zicomm_ingress_abandon(object: ?*align(1) Ingress) Status {
+    const self = aligned(*Ingress, object) orelse return .invalid_argument;
+    self.engine.abandon_pending() catch |err| return status(err);
+    self.state = failed;
+    self.failure = .invalid_state;
+    self.session.inbound_id = null;
     return .ok;
 }

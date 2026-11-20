@@ -88,6 +88,7 @@ assert sys._is_gil_enabled() is expected
         with self.assertRaises(zicomm.InvalidStateError):
             stream.id
 
+    @unittest.skipUnless(hasattr(_native, "_lifecycle_probe"), "developer wheel probe")
     def test_ingress_and_egress_ownership(self):
         for original in (b"", b"payload", b"\x13" * 65536):
             encoded, received = _native._lifecycle_probe(original, False)
@@ -95,6 +96,7 @@ assert sys._is_gil_enabled() is expected
             self.assertEqual(zicomm.decode(encoded)["payload"], original)
             self.assertEqual(received, original)
 
+    @unittest.skipUnless(hasattr(_native, "_lifecycle_probe"), "developer wheel probe")
     def test_committed_failure_and_next_independent_exchange(self):
         encoded, received = _native._lifecycle_probe(b"failed delivery", True)
         self.assertEqual(zicomm.decode(encoded)["sequence"], 0)

@@ -4,7 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import socket
 
-from ._native import CapacityError, InvalidStateError
+from ._native import AuthorizationError, CapacityError, InvalidStateError
 from ._transport import (
     BackpressureError, TransportError, _Connection, _NEED_INPUT, _READ_SIZE,
     _Stream, _address, _check_socket,
@@ -32,7 +32,7 @@ class _AsyncConnection(_Connection):
 
     async def open_stream(self):
         self._check()
-        return _AsyncStream(self, self._session.open_stream())
+        return _AsyncStream(self, self._open_stream())
 
     async def recv(self):
         return await self._recv(None)
@@ -49,10 +49,10 @@ class _AsyncConnection(_Connection):
         await asyncio.sleep(0)
         wire = None
         try:
-            wire = stream._commit(payload)
+            wire = self._commit(stream, payload)
             await self._write(wire)
             self._session._finish_send(True)
-        except (TypeError, ValueError, CapacityError, InvalidStateError):
+        except (TypeError, ValueError, CapacityError, InvalidStateError, AuthorizationError):
             if wire is not None:
                 self._close()
             raise
@@ -72,7 +72,7 @@ class _AsyncConnection(_Connection):
                 if frame is not _NEED_INPUT:
                     return frame
                 self._input(await self._read())
-        except BackpressureError:
+        except (BackpressureError, AuthorizationError):
             raise
         except OSError as exc:
             self._close()

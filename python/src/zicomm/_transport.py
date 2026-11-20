@@ -1,10 +1,38 @@
 """Bounded, single-owner TCP over trusted loopback."""
 
+from enum import IntEnum, IntFlag
 import ipaddress
 import socket
 from threading import current_thread
 
-from ._native import CapacityError, InvalidStateError, Session, ZicommError
+from ._native import AuthorizationError, CapacityError, InvalidStateError, Session, ZicommError, _transport_capabilities
+from ._security import Evidence, PeerSecurity, Policy
+
+
+class TransportKind(IntEnum):
+    MEMORY = 0
+    TCP = 1
+    UNIX = 2
+    TLS = 3
+    HTTP2 = 4
+    WS = 5
+    WSS = 6
+
+
+class TransportCapability(IntFlag):
+    ORDERED = 1
+    DUPLEX = 2
+    WRITE_SHUTDOWN = 4
+    AUTH_CAPABLE = 8
+    INTEGRITY_CAPABLE = 16
+    BACKPRESSURE = 32
+    PLATFORM_AVAILABLE = 64
+    ZIG_ENGINE_SELECTED = 128
+
+
+def transport_capabilities(kind: TransportKind) -> TransportCapability:
+    """Describe native build capabilities for one transport kind."""
+    return TransportCapability(_transport_capabilities(kind))
 
 
 class TransportError(ZicommError):
@@ -53,6 +81,44 @@ class _Connection:
         self._chunk = b""
         self._offset = 0
         self._pending = None
+        self._guarded = False
+        self._policy = None
+        self._transport_evidence = Evidence(PeerSecurity.UNVERIFIED)
+
+    @property
+    def evidence(self) -> Evidence:
+        """Current host attestation for this connection."""
+        self._check_owner()
+        if self._closed or self._transport_failed():
+            return Evidence(PeerSecurity.FAILED)
+        return self._transport_evidence
+
+    def _transport_failed(self) -> bool:
+        return False
+
+    def configure_policy(self, policy: Policy | None) -> None:
+        """Use guarded operations thereafter. A missing policy denies."""
+        self._check()
+        if policy is not None and not isinstance(policy, Policy):
+            raise TypeError("expected a Policy or None")
+        self._policy = policy
+        self._guarded = True
+
+    def _open_stream(self):
+        if self._guarded:
+            return self._session.open_stream_guarded(self.evidence.snapshot(self._policy))
+        return self._session.open_stream()
+
+    def _commit(self, stream, payload):
+        if self._guarded:
+            return stream.commit_guarded(payload, self.evidence.snapshot(self._policy))
+        return stream._commit(payload)
+
+    def abandon_pending(self) -> None:
+        """Terminate the carrier after explicitly abandoning a pending frame."""
+        self._check()
+        self._session.abandon_pending()
+        self._close()
 
     def _check_owner(self):
         if self._owner is not self._current_owner():
@@ -97,7 +163,10 @@ class _Connection:
         stream_id, length = self._pending
         if expected is not None and expected != stream_id:
             raise BackpressureError(stream_id)
-        payload = self._session._take(length)
+        if self._guarded:
+            payload = self._session._take(length, self.evidence.snapshot(self._policy))
+        else:
+            payload = self._session._take(length)
         self._pending = None
         return stream_id, payload
 
@@ -161,7 +230,7 @@ class _SyncConnection(_Connection):
 
     def open_stream(self):
         self._check()
-        return _SyncStream(self, self._session.open_stream())
+        return _SyncStream(self, self._open_stream())
 
     def recv(self):
         """Receive the next (stream ID, payload), or None on clean EOF."""
@@ -171,7 +240,7 @@ class _SyncConnection(_Connection):
         self._check()
         wire = None
         try:
-            wire = stream._commit(payload)
+            wire = self._commit(stream, payload)
             with memoryview(wire) as view:
                 offset = 0
                 while offset < len(view):
@@ -180,7 +249,7 @@ class _SyncConnection(_Connection):
                         raise TransportError("socket stopped accepting bytes")
                     offset += sent
             self._session._finish_send(True)
-        except (TypeError, ValueError, CapacityError, InvalidStateError):
+        except (TypeError, ValueError, CapacityError, InvalidStateError, AuthorizationError):
             if wire is not None:
                 self._close()
             raise
@@ -199,7 +268,7 @@ class _SyncConnection(_Connection):
                 if frame is not _NEED_INPUT:
                     return frame
                 self._input(self._socket.recv(_READ_SIZE))
-        except BackpressureError:
+        except (BackpressureError, AuthorizationError):
             raise
         except OSError as exc:
             self._close()

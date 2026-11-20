@@ -5,10 +5,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from math import isfinite
+import ipaddress
 import socket
 import ssl
 
+from ._native import AuthorizationError
 from ._asyncio import _AsyncConnection
+from ._security import Evidence, PeerSecurity
 from ._transport import TransportError, _READ_SIZE, _SyncConnection
 
 
@@ -65,10 +68,36 @@ def _peer(channel, context, *, server):
                         channel.version(), channel.cipher()[0])
 
 
+def _dns_evidence(peer, expected, *, required):
+    # Chain verification completed on this connection. Match the host's
+    # configured expected DNS name against an exact dNSName SAN.
+    try:
+        ascii_name = expected.encode("ascii") if expected is not None else None
+    except UnicodeEncodeError:
+        ascii_name = None
+    if ascii_name:
+        try:
+            ipaddress.ip_address(expected)
+        except ValueError:
+            if any(kind == "DNS" and name.isascii() and name.lower() == expected.lower()
+                   for kind, name in peer.subject_alt_names):
+                evidence = Evidence(PeerSecurity.AUTHENTICATED_INTEGRITY, expected)
+                try:
+                    evidence.identity()
+                except AuthorizationError:
+                    pass
+                else:
+                    return evidence
+    if required:
+        raise TransportError("peer certificate lacks the configured exact DNS SAN")
+    return Evidence(PeerSecurity.AUTHENTICATED_INTEGRITY)
+
+
 class _SyncTLSConnection(_SyncConnection):
-    def __init__(self, channel, capacity, peer, shutdown_timeout):
+    def __init__(self, channel, capacity, peer, evidence, shutdown_timeout):
         super().__init__(channel, capacity)
         self._peer_identity = peer
+        self._transport_evidence = evidence
         self._shutdown_timeout = shutdown_timeout
 
     @property
@@ -97,7 +126,7 @@ class _SyncTLSConnection(_SyncConnection):
             self._close()
 
 
-def _wrap_sync(sock, context, name, capacity, handshake_timeout, shutdown_timeout):
+def _wrap_sync(sock, context, name, capacity, handshake_timeout, shutdown_timeout, peer_dns_name=None):
     channel = None
     server = name is None
     try:
@@ -108,7 +137,9 @@ def _wrap_sync(sock, context, name, capacity, handshake_timeout, shutdown_timeou
         channel.do_handshake()
         peer = _peer(channel, context, server=server)
         channel.settimeout(io_timeout)
-        return _SyncTLSConnection(channel, capacity, peer, shutdown_timeout)
+        expected = peer_dns_name if server else channel.server_hostname
+        evidence = _dns_evidence(peer, expected, required=peer_dns_name is not None)
+        return _SyncTLSConnection(channel, capacity, peer, evidence, shutdown_timeout)
     except BaseException as exc:
         (channel if channel is not None else sock).close()
         if isinstance(exc, OSError):
@@ -130,29 +161,35 @@ def connect_tls(host, port, *, ssl_context, server_hostname=None, capacity=8,
     return _wrap_sync(sock, ssl_context, name, capacity, handshake_timeout, shutdown_timeout)
 
 
-def adopt_tls_socket(sock, *, ssl_context, capacity=8, handshake_timeout=10.0,
+def adopt_tls_socket(sock, *, ssl_context, peer_dns_name: str | None = None, capacity=8, handshake_timeout=10.0,
                      shutdown_timeout=5.0):
     """Transfer an accepted blocking TCP socket into a server-side TLS handshake."""
     _context(ssl_context, server=True)
+    if peer_dns_name is not None:
+        _hostname(None, peer_dns_name)
     _timeout(handshake_timeout)
     _timeout(shutdown_timeout)
     if sock.gettimeout() == 0 or isinstance(sock, ssl.SSLSocket):
         raise ValueError("TLS adoption requires a blocking plain TCP socket")
-    return _wrap_sync(sock, ssl_context, None, capacity, handshake_timeout, shutdown_timeout)
+    return _wrap_sync(sock, ssl_context, None, capacity, handshake_timeout, shutdown_timeout, peer_dns_name)
 
 
 class _AsyncTLSConnection(_AsyncConnection):
-    def __init__(self, reader, writer, capacity, peer):
+    def __init__(self, reader, writer, capacity, peer, evidence):
         super().__init__(writer.get_extra_info("socket"), capacity)
         self._reader = reader
         self._writer = writer
         self._channel = writer.get_extra_info("ssl_object")
         self._peer_identity = peer
+        self._transport_evidence = evidence
 
     @property
     def peer_identity(self):
         self._check_owner()
         return self._peer_identity
+
+    def _transport_failed(self) -> bool:
+        return self._reader.exception() is not None
 
     async def _write(self, wire):
         self._writer.write(wire)
@@ -196,7 +233,7 @@ class _AsyncTLSConnection(_AsyncConnection):
             self._close()
 
 
-async def _wrap_async(sock, context, name, capacity, handshake_timeout, shutdown_timeout):
+async def _wrap_async(sock, context, name, capacity, handshake_timeout, shutdown_timeout, peer_dns_name=None):
     server = name is None
     writer = None
     try:
@@ -214,11 +251,14 @@ async def _wrap_async(sock, context, name, capacity, handshake_timeout, shutdown
                 sock=sock, ssl=context, server_hostname=name, limit=_READ_SIZE,
                 ssl_handshake_timeout=handshake_timeout, ssl_shutdown_timeout=shutdown_timeout,
             )
-        peer = _peer(writer.get_extra_info("ssl_object"), context, server=server)
+        channel = writer.get_extra_info("ssl_object")
+        peer = _peer(channel, context, server=server)
+        expected = peer_dns_name if server else channel.server_hostname
+        evidence = _dns_evidence(peer, expected, required=peer_dns_name is not None)
         # asyncio's TLS protocol pauses at >= high, including an empty buffer
         # when high is zero. One byte makes drain wait for any pending bytes.
         writer.transport.set_write_buffer_limits(high=1, low=0)
-        return _AsyncTLSConnection(reader, writer, capacity, peer)
+        return _AsyncTLSConnection(reader, writer, capacity, peer, evidence)
     except BaseException as exc:
         if writer is not None:
             writer.transport.abort()
@@ -266,12 +306,14 @@ async def connect_tls_async(host, port, *, ssl_context, server_hostname=None, ca
         yield connection
 
 
-async def adopt_tls_socket_async(sock, *, ssl_context, capacity=8, handshake_timeout=10.0,
+async def adopt_tls_socket_async(sock, *, ssl_context, peer_dns_name: str | None = None, capacity=8, handshake_timeout=10.0,
                                  shutdown_timeout=5.0):
     """Transfer an accepted nonblocking TCP socket into a server-side TLS handshake."""
     _context(ssl_context, server=True)
+    if peer_dns_name is not None:
+        _hostname(None, peer_dns_name)
     _timeout(handshake_timeout)
     _timeout(shutdown_timeout)
     if sock.gettimeout() != 0 or isinstance(sock, ssl.SSLSocket):
         raise ValueError("async TLS adoption requires a nonblocking plain TCP socket")
-    return await _wrap_async(sock, ssl_context, None, capacity, handshake_timeout, shutdown_timeout)
+    return await _wrap_async(sock, ssl_context, None, capacity, handshake_timeout, shutdown_timeout, peer_dns_name)

@@ -9,9 +9,9 @@ extern "C" {
 #endif
 
 #define ZICOMM_ABI_MAJOR 1u
-#define ZICOMM_ABI_MINOR 0u
+#define ZICOMM_ABI_MINOR 1u
 #define ZICOMM_ABI_PATCH 0u
-#define ZICOMM_ABI_VERSION ((uint32_t)0x01000000u)
+#define ZICOMM_ABI_VERSION ((uint32_t)0x01010000u)
 #define ZICOMM_WIRE_VERSION 1u
 #define ZICOMM_WIRE_HEADER_SIZE 24u
 #define ZICOMM_MAX_PAYLOAD 65536u
@@ -27,7 +27,10 @@ enum {
     ZICOMM_SEQUENCE = 6, ZICOMM_FRAME = 7, ZICOMM_UNSUPPORTED = 8,
     ZICOMM_WOULD_BLOCK = 9, ZICOMM_EOF = 10, ZICOMM_TRANSPORT = 11,
     ZICOMM_AUTHENTICATION = 12, ZICOMM_INTERNAL = 13, ZICOMM_NOT_FOUND = 14,
-    ZICOMM_EXHAUSTED = 15, ZICOMM_CONFLICT = 16
+    ZICOMM_EXHAUSTED = 15, ZICOMM_CONFLICT = 16,
+    ZICOMM_MISSING_POLICY = 17, ZICOMM_TRANSPORT_NOT_AUTHENTICATED = 18,
+    ZICOMM_IDENTITY_UNAVAILABLE = 19, ZICOMM_IDENTITY_INVALID = 20,
+    ZICOMM_NO_MATCHING_RULE = 21, ZICOMM_EXPLICIT_DENY = 22
 };
 
 enum { ZICOMM_OPEN = 0, ZICOMM_CLOSING = 1, ZICOMM_CLOSED = 2, ZICOMM_FAILED = 3 };
@@ -137,6 +140,46 @@ enum {
 /* Describes engine capabilities. Authentication readiness is per connection
  * and must be established by the host transport. The core ABI owns no sockets. */
 zicomm_status zicomm_transport_capabilities(uint32_t kind, uint32_t *out);
+
+/* ABI 1.1. State and DNS evidence are attestations by the trusted connection
+ * owner. Supply fresh, same-connection evidence under serialized ownership. */
+#define ZICOMM_MAX_DNS_NAME 253u
+#define ZICOMM_MAX_POLICY_RULES 32u
+enum { ZICOMM_UNVERIFIED = 0, ZICOMM_HANDSHAKING = 1,
+       ZICOMM_AUTHENTICATED_INTEGRITY = 2, ZICOMM_SECURITY_FAILED = 3 };
+enum { ZICOMM_EVIDENCE_UNAVAILABLE = 0, ZICOMM_TLS_VERIFIED_DNS = 1 };
+enum { ZICOMM_OPEN_STREAM = 0, ZICOMM_SEND_FRAME = 1, ZICOMM_RECEIVE_FRAME = 2 };
+enum { ZICOMM_ALLOW = 0, ZICOMM_DENY = 1 };
+typedef struct zicomm_policy zicomm_policy;
+typedef struct { uint32_t state, kind; zicomm_bytes dns; } zicomm_evidence;
+typedef struct { uint32_t kind, len; uint8_t dns[ZICOMM_MAX_DNS_NAME]; } zicomm_identity;
+typedef struct { zicomm_bytes dns; uint32_t operation, effect; } zicomm_rule;
+typedef struct { zicomm_evidence evidence; const zicomm_policy *policy; } zicomm_security_context;
+typedef struct { uint64_t revision; zicomm_status outcome; } zicomm_authorization;
+
+/* Copies the bounded identity into out. Rejection leaves out unchanged. */
+zicomm_status zicomm_identity_evaluate(const zicomm_evidence *evidence, zicomm_identity *out);
+/* Policy init validates and copies all rules. Keep storage immutable and live
+ * until its final reader returns. There is no native release operation. */
+zicomm_status zicomm_policy_requirements(zicomm_requirements *out);
+zicomm_status zicomm_policy_init(void *storage, size_t size, uint64_t revision,
+    const zicomm_rule *rules, size_t count, const zicomm_policy **out);
+/* A completed decision returns OK and sets outcome to OK or a denial status.
+ * A missing policy or invalid C argument leaves out unchanged. */
+zicomm_status zicomm_authorize(const zicomm_security_context *context, uint32_t operation,
+    zicomm_authorization *out);
+/* These three operations re-evaluate current authorization before delegating.
+ * On denial no stream slot, sequence, or frame view is published. Successful
+ * frame views have the same lifetime as their unguarded equivalents. */
+zicomm_status zicomm_stream_open_guarded(zicomm_session *session, uint32_t id,
+    const zicomm_security_context *context, zicomm_stream *out);
+zicomm_status zicomm_egress_commit_guarded(zicomm_egress *egress,
+    const zicomm_security_context *context, zicomm_commit *out);
+zicomm_status zicomm_ingress_accept_guarded(zicomm_ingress *ingress,
+    const zicomm_security_context *context, zicomm_frame *out);
+/* Abandon a pending, unaccepted frame. Ingress becomes terminal and the
+ * session stays unchanged. Existing accepted borrows must use settle. */
+zicomm_status zicomm_ingress_abandon(zicomm_ingress *ingress);
 
 #ifdef __cplusplus
 }

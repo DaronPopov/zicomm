@@ -1,6 +1,6 @@
 # CPython integration
 
-The extension targets CPython 3.15 and Zicomm C ABI 1.0.0. One `abi3t` binary supports both 3.15 builds. It compiles under `Py_TARGET_ABI3T=0x030f0000` with opaque Python objects, uses Python's ABI check through the module slot, and declares `Py_MOD_GIL_NOT_USED`. On Linux, qualification checked all imported Python symbols against the CPython 3.15.0 Stable ABI manifest. Isolated subprocesses verified that the GIL stayed disabled on free-threaded CPython and enabled on conventional CPython. [CPython Stable ABI](https://docs.python.org/3.15/c-api/stable.html) · [Free-threaded extension guidance](https://docs.python.org/3.15/howto/free-threading-extensions.html) · [CPython 3.15.0 symbol manifest](https://github.com/python/cpython/blob/v3.15.0/Misc/stable_abi.toml)
+The extension targets CPython 3.15 and Zicomm C ABI 1.1.0. One `abi3t` binary supports both 3.15 builds. It compiles under `Py_TARGET_ABI3T=0x030f0000` with opaque Python objects, uses Python's ABI check through the module slot, and declares `Py_MOD_GIL_NOT_USED`. On Linux, qualification checked all imported Python symbols against the CPython 3.15.0 Stable ABI manifest. Isolated subprocesses verified that the GIL stayed disabled on free-threaded CPython and enabled on conventional CPython. [CPython Stable ABI](https://docs.python.org/3.15/c-api/stable.html) · [Free-threaded extension guidance](https://docs.python.org/3.15/howto/free-threading-extensions.html) · [CPython 3.15.0 symbol manifest](https://github.com/python/cpython/blob/v3.15.0/Misc/stable_abi.toml)
 
 ## Install with uv
 
@@ -72,7 +72,7 @@ finally:
 
 ## Ownership and platforms
 
-Each session owns aligned backing and bounded bookkeeping for registered streams. A session-local mutex serializes its C ABI operations, including operations on child streams. Callers can use a session from different Python threads without a transfer API. Independent sessions have separate locks. Python object creation and exception handling occur outside the mutex.
+Each session owns aligned backing and bounded bookkeeping for registered streams. A session-local mutex serializes its C ABI operations, including operations on child streams. Callers can use a session from different Python threads without a transfer API. Independent sessions have separate locks. The explicit prepared-commit method reserves its output bytes under the mutex before commitment. Python exceptions are translated after releasing the mutex.
 
 Both CPython 3.15.0 runtimes passed the Linux x86_64 tests. The Zicomm arm64 macOS library cross-build passed, with macOS extension compilation and execution unverified. Subinterpreter support is unqualified. See the [native ABI guide](abi.md) for the host trust boundary and transport ownership contracts.
 
@@ -102,7 +102,7 @@ Each `send(bytes)` commits one DATA frame of at most 64 KiB. Repeat sends to str
 
 Socket writes settle only after the kernel accepts the entire committed frame. A send error or cancellation after commitment closes the connection and explicitly fails the native egress obligation. Cancellation at the pre-commit checkpoint leaves the sequence available. Cancellation while waiting in receive closes the connection because socket progress can race with task cancellation. Truncated EOF and socket errors raise `TransportError`. Native sequencing errors remain `SequenceError`. Context managers release the socket and native state.
 
-On the Linux x86_64 qualification host, a capacity-one endpoint used **131,824 bytes** of C-side storage, including session, registry and both frame workspaces. Python retains at most a 16 KiB socket chunk and a single 65,560-byte outbound copy. The receive method returns one Python-owned payload of at most 64 KiB. Allocation overhead, socket buffers and payloads retained by the application add to process memory. The extension handles all framing, sequencing, admission and settlement through ABI 1.0.0.
+On the Linux x86_64 qualification host, the earlier capacity-one TCP benchmark used **131,824 bytes** of C-side storage, including session, registry and both frame workspaces. Python retains at most a 16 KiB socket chunk and a single 65,560-byte outbound copy. The receive method returns one Python-owned payload of at most 64 KiB. Allocation overhead, socket buffers and payloads retained by the application add to process memory. The extension handles all framing, sequencing, admission and settlement through ABI 1.1.0.
 
 Both CPython 3.15.0 runtimes passed the networking suite on Linux. The GIL stayed disabled on the free-threaded runtime. Native macOS networking remains unverified. See the [benchmark results and methodology](performance.md#python-tcp-scaling-and-backpressure).
 
@@ -156,3 +156,32 @@ TCP connection and TLS handshake timeouts default to 10 seconds, and graceful sh
 Synchronous writes handle partial TLS acceptance. Asyncio writes one committed frame, then waits for `drain()` with a near-zero TLS transport watermark. Settlement means local handoff through the transport. The TLS backend or kernel may still own ciphertext, and the peer application has supplied no acknowledgement. An ambiguous, failed, or cancelled post-commit write closes the transport and explicitly fails the native obligation. Receive cancellation also closes the connection. The native frame window is unchanged. Asyncio adds a flow-controlled stream reader. Its threshold can be exceeded by a delivery callback, and TLS and socket memory have separate buffering. [Asyncio stream flow control](https://docs.python.org/3.15/library/asyncio-stream.html)
 
 Both CPython 3.15.0 Linux builds were qualified. The macOS arm64 Zig core cross-built and native TLS execution remains unverified.
+
+
+## Guarded Python operations
+
+Calls on existing connections use trusted-host mode until the owner calls `configure_policy`. Thereafter, stream admission, send commitment, and receive acceptance all use native guards. `configure_policy(None)` keeps guarded mode active and denies new mutations with `MISSING_POLICY`. Replace a policy from the same thread or task owner. Policy storage is immutable and retained while native calls use it.
+
+```python
+policy = zicomm.Policy(revision=1, rules=[
+    zicomm.Rule("server.test", operation, zicomm.Effect.ALLOW)
+    for operation in zicomm.Operation
+])
+with zicomm.connect_tls("127.0.0.1", 9443, ssl_context=client,
+                        server_hostname="server.test") as conn:
+    print(conn.evidence.identity().dns_name)
+    conn.configure_policy(policy)
+    stream = conn.open_stream()
+    stream.send(b"hello")
+    reply = stream.recv()
+```
+
+The client uses the actual connection's verified hostname and requires an exact ASCII DNS SAN match. Set `peer_dns_name="client.test"` on server adoption to match an expected name against the chain-verified client certificate. A server that omits this argument has no DNS attestation. IP, wildcard, and fingerprint identities do not produce SEC-01 DNS evidence. The legacy `peer_identity` certificate summary stays available. A known transport failure fences new guarded operations. An error that the socket has yet to report remains an I/O failure the host must handle.
+
+`Policy.authorize(evidence, operation)` returns an `AuthorizationDecision` containing the revision and denial reason. `AuthorizationError.status` compares with `Denial` values. The connection helpers explicitly cancel unpublished preparation on send denial. Receive denial leaves the frame pending. Publish a different policy and retry only if the connection and stream remain valid, or use `connection.abandon_pending()` to abandon the frame and close the carrier.
+
+For custom trusted scheduling, initialize coordinators with `Session.start_frames()`. Pass `evidence.snapshot(policy)` to `Session.open_stream_guarded(snapshot)`, `Session.commit_prepared(snapshot)`, or `Session.accept_pending(size, snapshot)`. `Evidence` can be constructed by the application and must come from its trusted verification path. Leave the snapshot argument out of commitment or acceptance only on the trusted-host path. `Stream.prepare(payload)` copies the payload. `Session.cancel_prepared()` discards unpublished work, and `Session.finish_send(delivered)` explicitly resolves committed work. `Session.feed(data, offset)` returns the consumed prefix and pending stream ID and size. `accept_pending` returns a Python-owned copy and leaves the native acceptance live until `settle_receive()`. `abandon_pending()` terminates parsing of unaccepted work. `Session.fail()` fences new native work and permits cleanup through the original ABI.
+
+The wheel uses standard-library TCP and TLS for sync and async connections. `transport_capabilities` reports native build flags. Optional Zig TCP and Unix, OpenSSL TLS, HTTP/2, WS and WSS adapters have separate construction and ownership APIs and are outside this bridge. The native memory carrier remains an internal fixture.
+
+BRIDGE-01 qualified installed wheels on Ubuntu 26.04.1 LTS x86_64 with Zig 0.16.0, GCC 15.2.0, uv 0.13.1, CPython 3.15.0 and 3.15.0 free-threaded, and bundled OpenSSL 3.5.9. The dual-tag wheel built from the source distribution and passed 44 public tests on each runtime. Its developer variant passed all 46 tests, including the two private lifecycle probes. The conventional-only wheel also passed all 44 public tests on CPython 3.15.0. The GIL stayed disabled on the free-threaded build. Native macOS and Windows execution were outside this qualification.

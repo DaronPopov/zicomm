@@ -35,7 +35,120 @@ static void finish_session(zicomm_session *s) {
     assert(zicomm_session_release(s) == ZICOMM_OK);
 }
 
+static void security_bridge(void) {
+    zicomm_requirements pr, sr, ir, er;
+    assert(zicomm_policy_requirements(NULL) == ZICOMM_INVALID_ARGUMENT);
+    assert(zicomm_policy_requirements(&pr) == ZICOMM_OK);
+    assert(zicomm_session_requirements(1, &sr) == ZICOMM_OK);
+    assert(zicomm_ingress_requirements(&ir) == ZICOMM_OK);
+    assert(zicomm_egress_requirements(&er) == ZICOMM_OK);
+    uint8_t *pm = allocate(pr), *dm = allocate(pr);
+    const zicomm_policy *allow = NULL, *deny = NULL;
+    uint8_t name[] = "server.test";
+    zicomm_rule rules[] = {
+        {{name, sizeof(name) - 1}, ZICOMM_OPEN_STREAM, ZICOMM_ALLOW},
+        {{name, sizeof(name) - 1}, ZICOMM_SEND_FRAME, ZICOMM_ALLOW},
+        {{name, sizeof(name) - 1}, ZICOMM_RECEIVE_FRAME, ZICOMM_ALLOW},
+    };
+    assert(zicomm_policy_init(NULL, pr.size, 1, rules, 3, &allow) == ZICOMM_INVALID_ARGUMENT);
+    assert(zicomm_policy_init(pm + 1, pr.size, 1, rules, 3, &allow) == ZICOMM_INVALID_ARGUMENT);
+    assert(zicomm_policy_init(pm, pr.size - 1, 1, rules, 3, &allow) == ZICOMM_CAPACITY);
+    assert(zicomm_policy_init(pm, pr.size, 1, rules, ZICOMM_MAX_POLICY_RULES + 1, &allow) == ZICOMM_CAPACITY);
+    assert(zicomm_policy_init(pm, pr.size, 1, NULL, 1, &allow) == ZICOMM_INVALID_ARGUMENT);
+    assert(zicomm_policy_init(pm, pr.size, 1, rules, 3, (const zicomm_policy **)pm) == ZICOMM_INVALID_ARGUMENT);
+    rules[2].dns.len = SIZE_MAX;
+    assert(zicomm_policy_init(pm, pr.size, 1, rules, 3, &allow) == ZICOMM_INVALID_ARGUMENT);
+    rules[2].dns.len = 0;
+    assert(zicomm_policy_init(pm, pr.size, 1, rules, 3, &allow) == ZICOMM_INVALID_ARGUMENT);
+    rules[2].dns.len = sizeof(name) - 1;
+    rules[2].effect = 99;
+    assert(zicomm_policy_init(pm, pr.size, 1, rules, 3, &allow) == ZICOMM_INVALID_ARGUMENT);
+    assert(allow == NULL);
+    rules[2].effect = ZICOMM_ALLOW;
+    assert(zicomm_policy_init(pm, pr.size, 1, rules, 3, &allow) == ZICOMM_OK);
+    assert(zicomm_policy_init(dm, pr.size, 2, NULL, 0, &deny) == ZICOMM_OK);
+    memset(name, 'x', sizeof(name));
+    const uint8_t peer[] = "Server.Test";
+    zicomm_security_context ctx = {{ZICOMM_AUTHENTICATED_INTEGRITY, ZICOMM_TLS_VERIFIED_DNS,
+                                    {peer, sizeof(peer) - 1}}, allow};
+    zicomm_identity identity;
+    assert(zicomm_identity_evaluate(NULL, &identity) == ZICOMM_INVALID_ARGUMENT);
+    assert(zicomm_identity_evaluate(&ctx.evidence, &identity) == ZICOMM_OK);
+    assert(identity.len == sizeof(peer) - 1 && !memcmp(identity.dns, peer, identity.len));
+    zicomm_authorization decision;
+    assert(zicomm_authorize(&ctx, ZICOMM_SEND_FRAME, &decision) == ZICOMM_OK);
+    assert(decision.revision == 1 && decision.outcome == ZICOMM_OK);
+    ctx.policy = deny;
+    assert(zicomm_authorize(&ctx, ZICOMM_SEND_FRAME, &decision) == ZICOMM_OK);
+    assert(decision.revision == 2 && decision.outcome == ZICOMM_NO_MATCHING_RULE);
+
+    void *sm = allocate(sr), *im = allocate(ir), *em = allocate(er);
+    zicomm_session *session;
+    assert(zicomm_session_init(sm, sr.size, 1, 10, &session) == ZICOMM_OK);
+    zicomm_stream key = {{0}};
+    assert(zicomm_stream_open_guarded(session, 1, NULL, &key) == ZICOMM_INVALID_ARGUMENT);
+    assert(zicomm_stream_open_guarded(session, 1, &ctx, &key) == ZICOMM_NO_MATCHING_RULE);
+    assert(key.opaque_words[0] == 0);
+    assert(zicomm_stream_find(session, 1, &key) == ZICOMM_NOT_FOUND);
+    ctx.policy = NULL;
+    assert(zicomm_stream_open_guarded(session, 1, &ctx, &key) == ZICOMM_MISSING_POLICY);
+    ctx.policy = allow;
+    assert(zicomm_stream_open_guarded(session, 1, &ctx, &key) == ZICOMM_OK);
+    uint8_t in_buf[32], out_buf[32];
+    zicomm_ingress *in;
+    zicomm_egress *out;
+    assert(zicomm_ingress_init(session, im, ir.size, in_buf, sizeof(in_buf), &in) == ZICOMM_OK);
+    assert(zicomm_egress_init(session, em, er.size, out_buf, sizeof(out_buf), &out) == ZICOMM_OK);
+    assert(zicomm_egress_prepare(out, &key, ZICOMM_KIND_DATA, 0, peer, 3) == ZICOMM_OK);
+    zicomm_commit committed = {999, {NULL, 0}};
+    ctx.policy = deny;
+    assert(zicomm_egress_commit_guarded(out, &ctx, &committed) == ZICOMM_NO_MATCHING_RULE);
+    assert(committed.sequence == 999);
+    ctx.policy = allow;
+    assert(zicomm_egress_commit_guarded(out, &ctx, &committed) == ZICOMM_OK);
+    assert(committed.sequence == 0);
+    uint8_t received[32];
+    const size_t len = committed.bytes.len;
+    memcpy(received, committed.bytes.data, len);
+    assert(zicomm_egress_settle(out) == ZICOMM_OK);
+
+    size_t used;
+    uint32_t event;
+    assert(zicomm_ingress_feed(in, received, len, &used, &event) == ZICOMM_OK);
+    assert(used == len && event == ZICOMM_PENDING);
+    zicomm_frame frame = {0};
+    ctx.policy = deny;
+    assert(zicomm_ingress_accept_guarded(in, &ctx, &frame) == ZICOMM_NO_MATCHING_RULE);
+    assert(frame.payload.data == NULL);
+    zicomm_header pending;
+    assert(zicomm_ingress_inspect(in, &pending) == ZICOMM_OK && pending.sequence == 0);
+    ctx.policy = allow;
+    assert(zicomm_ingress_accept_guarded(in, &ctx, &frame) == ZICOMM_OK && frame.header.sequence == 0);
+    assert(zicomm_ingress_abandon(in) == ZICOMM_INVALID_STATE);
+    assert(zicomm_ingress_settle(in) == ZICOMM_OK);
+    assert(zicomm_ingress_feed(in, received, len, &used, &event) == ZICOMM_OK);
+    ctx.evidence.state = ZICOMM_SECURITY_FAILED;
+    assert(zicomm_ingress_accept_guarded(in, &ctx, &frame) == ZICOMM_TRANSPORT_NOT_AUTHENTICATED);
+    assert(zicomm_ingress_abandon(in) == ZICOMM_OK);
+    assert(zicomm_ingress_feed(in, received, len, &used, &event) == ZICOMM_INVALID_STATE);
+    assert(used == 0 && event == ZICOMM_INGRESS_FAILED);
+    assert(zicomm_session_state(session, &event) == ZICOMM_OK && event == ZICOMM_OPEN);
+
+    assert(zicomm_ingress_release(in) == ZICOMM_OK);
+    assert(zicomm_egress_release(out) == ZICOMM_OK);
+    close_stream(session, &key);
+    ctx.evidence.state = ZICOMM_AUTHENTICATED_INTEGRITY;
+    zicomm_stream replacement;
+    assert(zicomm_stream_open_guarded(session, 2, &ctx, &replacement) == ZICOMM_OK);
+    zicomm_stream_info info;
+    assert(zicomm_stream_lookup(session, &key, &info) == ZICOMM_STALE_HANDLE);
+    close_stream(session, &replacement);
+    finish_session(session);
+    free(em); free(im); free(sm); free(dm); free(pm);
+}
+
 int main(void) {
+    security_bridge();
     assert(zicomm_abi_version() == ZICOMM_ABI_VERSION);
     uint32_t caps = 0;
     assert(zicomm_transport_capabilities(ZICOMM_MEMORY, &caps) == ZICOMM_OK);

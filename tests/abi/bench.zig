@@ -224,8 +224,11 @@ fn abi_pipeline(io: std.Io, count: usize) !Measurement {
 }
 
 pub fn main(init: std.process.Init) !void {
-    std.debug.print("ABI 1.0.0 {s} {s}-{s} 64 B samples={d} iterations={d}\n", .{
-        @tagName(builtin.mode), @tagName(builtin.cpu.arch), @tagName(builtin.os.tag), sample_count, iterations,
+    const version = c.zicomm_abi_version();
+    std.debug.print("ABI {d}.{d}.{d} {s} {s}-{s} 64 B samples={d} iterations={d}\n", .{
+        version >> 24,          (version >> 16) & 0xff,     version & 0xffff,
+        @tagName(builtin.mode), @tagName(builtin.cpu.arch), @tagName(builtin.os.tag),
+        sample_count,           iterations,
     });
     var samples: [8][sample_count]f64 = undefined;
     for (0..sample_count + 1) |sample| {

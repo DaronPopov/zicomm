@@ -76,6 +76,10 @@ pub fn build(b: *std.Build) void {
             module.linkSystemLibrary(name, .{ .use_pkg_config = .force, .preferred_link_mode = .dynamic });
     }
 
+    const security = b.createModule(.{
+        .root_source_file = b.path("src/security/root.zig"),
+        .imports = &.{.{ .name = "zicomm", .module = zicomm }},
+    });
     if (target.result.os.tag == .linux or target.result.os.tag == .macos) {
         const abi_options = b.addOptions();
         abi_options.addOption(bool, "native", native);
@@ -91,11 +95,12 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "zicomm", .module = zicomm }},
         });
         abi.addOptions("abi_features", abi_options);
+        abi.addImport("security", security);
         const static = b.addLibrary(.{ .name = "zicomm", .linkage = .static, .root_module = abi });
         const shared = b.addLibrary(.{
             .name = "zicomm",
             .linkage = .dynamic,
-            .version = .{ .major = 1, .minor = 0, .patch = 0 },
+            .version = .{ .major = 1, .minor = 1, .patch = 0 },
             .root_module = abi,
         });
         shared.bundle_ubsan_rt = false;
@@ -157,10 +162,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/abi/root.zig"),
         .imports = &.{.{ .name = "types", .module = types }},
     }));
-    test_module.addImport("security", b.createModule(.{
-        .root_source_file = b.path("src/security/root.zig"),
-        .imports = &.{.{ .name = "zicomm", .module = zicomm }},
-    }));
+    test_module.addImport("security", security);
 
     const module_tests = b.addTest(.{ .root_module = test_module });
     b.step("test-build", "Compile the qualification tests without running them").dependOn(&module_tests.step);

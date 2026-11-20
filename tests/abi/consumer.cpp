@@ -8,6 +8,9 @@ static_assert(std::is_standard_layout<zicomm_header>::value, "standard layout");
 
 int main() {
     assert(zicomm_abi_version() == ZICOMM_ABI_VERSION);
+    zicomm_identity identity{};
+    const zicomm_evidence evidence{ZICOMM_UNVERIFIED, ZICOMM_EVIDENCE_UNAVAILABLE, {nullptr, 0}};
+    assert(zicomm_identity_evaluate(&evidence, &identity) == ZICOMM_TRANSPORT_NOT_AUTHENTICATED);
     zicomm_session *empty = nullptr;
     uint32_t state = 42;
     assert(zicomm_session_state(empty, &state) == ZICOMM_INVALID_ARGUMENT && state == 42);

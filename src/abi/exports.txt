@@ -1,6 +1,8 @@
 zicomm_abi_version
+zicomm_authorize
 zicomm_egress_cancel
 zicomm_egress_commit
+zicomm_egress_commit_guarded
 zicomm_egress_fail
 zicomm_egress_init
 zicomm_egress_prepare
@@ -11,7 +13,10 @@ zicomm_frame_decode
 zicomm_frame_encode
 zicomm_frame_size
 zicomm_frame_validate
+zicomm_identity_evaluate
+zicomm_ingress_abandon
 zicomm_ingress_accept
+zicomm_ingress_accept_guarded
 zicomm_ingress_feed
 zicomm_ingress_finish
 zicomm_ingress_init
@@ -20,6 +25,8 @@ zicomm_ingress_release
 zicomm_ingress_requirements
 zicomm_ingress_settle
 zicomm_ingress_state
+zicomm_policy_init
+zicomm_policy_requirements
 zicomm_session_begin_close
 zicomm_session_fail
 zicomm_session_finish_close
@@ -33,5 +40,6 @@ zicomm_stream_find
 zicomm_stream_finish_close
 zicomm_stream_lookup
 zicomm_stream_open
+zicomm_stream_open_guarded
 zicomm_stream_retire
 zicomm_transport_capabilities

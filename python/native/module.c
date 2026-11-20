@@ -12,7 +12,7 @@ enum { max_streams = 65536 };
 
 typedef struct {
     PyObject *session_type, *stream_type;
-    PyObject *error, *invalid_state, *capacity, *sequence;
+    PyObject *error, *invalid_state, *capacity, *sequence, *authorization;
 } Module;
 
 typedef struct {
@@ -25,6 +25,7 @@ typedef struct {
     zicomm_ingress *in;
     zicomm_egress *out;
     int committed;
+    size_t staged_size;
     uint8_t receive[ZICOMM_MAX_PAYLOAD], send[ZICOMM_MAX_FRAME];
 } Network;
 
@@ -70,7 +71,24 @@ static PyObject *native_error(Module *module, zicomm_status status, const char *
     case ZICOMM_UNSUPPORTED: reason = "unsupported operation"; break;
     case ZICOMM_TRANSPORT: reason = "transport failed"; break;
     case ZICOMM_AUTHENTICATION: reason = "authentication failed"; break;
+    case ZICOMM_MISSING_POLICY: reason = "missing_policy"; break;
+    case ZICOMM_TRANSPORT_NOT_AUTHENTICATED: reason = "transport_not_authenticated"; break;
+    case ZICOMM_IDENTITY_UNAVAILABLE: reason = "identity_unavailable"; break;
+    case ZICOMM_IDENTITY_INVALID: reason = "identity_invalid"; break;
+    case ZICOMM_NO_MATCHING_RULE: reason = "no_matching_rule"; break;
+    case ZICOMM_EXPLICIT_DENY: reason = "explicit_deny"; break;
     default: reason = "native operation failed"; break;
+    }
+    if (status >= ZICOMM_MISSING_POLICY && status <= ZICOMM_EXPLICIT_DENY) {
+        PyObject *exception = PyObject_CallFunction(module->authorization, "s", reason);
+        if (exception) {
+            PyObject *code = PyLong_FromLong(status);
+            if (code && PyObject_SetAttrString(exception, "status", code) == 0)
+                PyErr_SetObject(module->authorization, exception);
+            Py_XDECREF(code);
+            Py_DECREF(exception);
+        }
+        return NULL;
     }
     PyErr_Format(type, "%s: %s", operation, reason);
     return NULL;
@@ -118,11 +136,24 @@ static zicomm_status close_network(Session *self) {
         io->committed = 0;
     }
     if (io->out) {
+        if (io->staged_size) {
+            status = zicomm_egress_cancel(io->out);
+            if (status != ZICOMM_OK) return status;
+            io->staged_size = 0;
+        }
         status = zicomm_egress_release(io->out);
         if (status != ZICOMM_OK) return status;
         io->out = NULL;
     }
     if (io->in) {
+        uint32_t state;
+        zicomm_status failure;
+        status = zicomm_ingress_state(io->in, &state, &failure);
+        if (status != ZICOMM_OK) return status;
+        /* Python receives only copies, so close can release the native view. */
+        if (state == ZICOMM_ACCEPTED) status = zicomm_ingress_settle(io->in);
+        if (state == ZICOMM_PENDING) status = zicomm_ingress_abandon(io->in);
+        if (status != ZICOMM_OK) return status;
         status = zicomm_ingress_release(io->in);
         if (status != ZICOMM_OK) return status;
         io->in = NULL;
@@ -203,6 +234,122 @@ static int uint_arg(PyObject *value, uint64_t *out) {
     return 1;
 }
 
+static const char *policy_capsule = "zicomm.Policy";
+
+static void free_policy(PyObject *capsule) {
+    free(PyCapsule_GetContext(capsule));
+}
+
+static int unsigned32(PyObject *value, uint32_t *out) {
+    uint64_t n;
+    if (!uint_arg(value, &n)) return 0;
+    if (n > UINT32_MAX) {
+        PyErr_SetString(PyExc_OverflowError, "expected a uint32 value");
+        return 0;
+    }
+    *out = (uint32_t)n;
+    return 1;
+}
+
+/* Only immutable tuples/bytes are accepted. Their owning call arguments stay
+ * alive through the synchronous native operation, including mutex waits. */
+static int read_context(PyObject *arg, zicomm_security_context *context) {
+    if (!PyTuple_Check(arg) || PyTuple_Size(arg) != 3) {
+        PyErr_SetString(PyExc_TypeError, "expected an evidence snapshot");
+        return 0;
+    }
+    PyObject *state = PyTuple_GetItem(arg, 0);
+    PyObject *dns = PyTuple_GetItem(arg, 1);
+    PyObject *policy = PyTuple_GetItem(arg, 2);
+    *context = (zicomm_security_context){0};
+    if (!unsigned32(state, &context->evidence.state)) return 0;
+    if (dns != Py_None) {
+        char *data;
+        Py_ssize_t len;
+        if (PyBytes_AsStringAndSize(dns, &data, &len) < 0) return 0;
+        context->evidence.kind = ZICOMM_TLS_VERIFIED_DNS;
+        context->evidence.dns = (zicomm_bytes){(const uint8_t *)data, (size_t)len};
+    }
+    if (policy != Py_None) {
+        context->policy = PyCapsule_GetPointer(policy, policy_capsule);
+        if (!context->policy) return 0;
+    }
+    return 1;
+}
+
+static PyObject *transport_capabilities(PyObject *module, PyObject *arg) {
+    uint32_t kind, flags;
+    if (!unsigned32(arg, &kind)) return NULL;
+    zicomm_status status = zicomm_transport_capabilities(kind, &flags);
+    if (status != ZICOMM_OK) return native_error(PyModule_GetState(module), status, "transport capabilities");
+    return PyLong_FromUnsignedLong(flags);
+}
+
+static PyObject *policy_new(PyObject *module, PyObject *args) {
+    PyObject *revision_arg, *rows;
+    uint64_t revision;
+    if (!PyArg_ParseTuple(args, "OO:_policy", &revision_arg, &rows) ||
+        !uint_arg(revision_arg, &revision)) return NULL;
+    Py_ssize_t count = PyTuple_Size(rows);
+    if (count < 0) return NULL;
+    if (count > ZICOMM_MAX_POLICY_RULES)
+        return native_error(PyModule_GetState(module), ZICOMM_CAPACITY, "policy");
+    zicomm_rule rules[ZICOMM_MAX_POLICY_RULES];
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        PyObject *dns, *op, *effect;
+        char *data;
+        Py_ssize_t len;
+        if (!PyArg_ParseTuple(PyTuple_GetItem(rows, i), "OOO", &dns, &op, &effect) ||
+            PyBytes_AsStringAndSize(dns, &data, &len) < 0 ||
+            !unsigned32(op, &rules[i].operation) || !unsigned32(effect, &rules[i].effect))
+            return NULL;
+        rules[i].dns = (zicomm_bytes){(const uint8_t *)data, (size_t)len};
+    }
+    zicomm_requirements req;
+    zicomm_status status = zicomm_policy_requirements(&req);
+    if (status != ZICOMM_OK) return native_error(PyModule_GetState(module), status, "policy");
+    void *storage = aligned_storage(req);
+    if (!storage) return PyErr_NoMemory();
+    const zicomm_policy *policy;
+    status = zicomm_policy_init(storage, req.size, revision, rules, (size_t)count, &policy);
+    if (status != ZICOMM_OK) {
+        free(storage);
+        return native_error(PyModule_GetState(module), status, "policy");
+    }
+    PyObject *capsule = PyCapsule_New((void *)policy, policy_capsule, free_policy);
+    if (!capsule) {
+        free(storage);
+        return NULL;
+    }
+    if (PyCapsule_SetContext(capsule, storage) < 0) {
+        free(storage);
+        Py_DECREF(capsule);
+        return NULL;
+    }
+    return capsule;
+}
+
+static PyObject *evaluate_identity(PyObject *module, PyObject *arg) {
+    zicomm_security_context ctx;
+    if (!read_context(arg, &ctx)) return NULL;
+    zicomm_identity identity;
+    zicomm_status status = zicomm_identity_evaluate(&ctx.evidence, &identity);
+    if (status != ZICOMM_OK) return native_error(PyModule_GetState(module), status, "identity");
+    return PyBytes_FromStringAndSize((const char *)identity.dns, identity.len);
+}
+
+static PyObject *authorize_policy(PyObject *module, PyObject *args) {
+    PyObject *snapshot, *op;
+    uint32_t operation;
+    zicomm_security_context ctx;
+    if (!PyArg_ParseTuple(args, "OO:_authorize", &snapshot, &op) ||
+        !unsigned32(op, &operation) || !read_context(snapshot, &ctx)) return NULL;
+    zicomm_authorization decision;
+    zicomm_status status = zicomm_authorize(&ctx, operation, &decision);
+    if (status != ZICOMM_OK) return native_error(PyModule_GetState(module), status, "authorize");
+    return Py_BuildValue("(Ki)", (unsigned long long)decision.revision, (int)decision.outcome);
+}
+
 static PyObject *session_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
     static char *const names[] = {"capacity", NULL};
     PyObject *arg = NULL;
@@ -256,8 +403,7 @@ static PyObject *session_close(PyObject *object, PyObject *ignored) {
     Py_RETURN_NONE;
 }
 
-static PyObject *session_open_stream(PyObject *object, PyObject *ignored) {
-    (void)ignored;
+static PyObject *open_stream(PyObject *object, const zicomm_security_context *ctx) {
     PyTypeObject *type = Py_TYPE(object);
     Module *module = PyType_GetModuleState(type);
     Session *self = PyObject_GetTypeData(object, type);
@@ -278,7 +424,8 @@ static PyObject *session_open_stream(PyObject *object, PyObject *ignored) {
             status = ZICOMM_EXHAUSTED;
         } else {
             uint32_t id = (uint32_t)self->next_id;
-            status = zicomm_stream_open(self->native, id, &stream->key);
+            status = ctx ? zicomm_stream_open_guarded(self->native, id, ctx, &stream->key)
+                         : zicomm_stream_open(self->native, id, &stream->key);
             if (status == ZICOMM_OK) {
                 stream->id = id;
                 stream->index = i;
@@ -294,6 +441,16 @@ static PyObject *session_open_stream(PyObject *object, PyObject *ignored) {
         return native_error(module, status, "Session.open_stream");
     }
     return result;
+}
+
+static PyObject *session_open_stream(PyObject *object, PyObject *ignored) {
+    (void)ignored;
+    return open_stream(object, NULL);
+}
+
+static PyObject *session_open_guarded(PyObject *object, PyObject *snapshot) {
+    zicomm_security_context ctx;
+    return read_context(snapshot, &ctx) ? open_stream(object, &ctx) : NULL;
 }
 
 static void stream_dealloc(PyObject *object) {
@@ -445,7 +602,95 @@ static PyObject *network_start(PyObject *object, PyObject *ignored) {
                             self->capacity * sizeof(Record) + sizeof(Session));
 }
 
-static PyObject *network_send(PyObject *object, PyObject *payload) {
+/* Stage size describes the Python copy only. The coordinator still decides
+ * whether preparation, commitment and cancellation are legal. */
+static zicomm_status prepare_frame(Network *io, const zicomm_stream *key, const char *data, size_t len) {
+    size_t size;
+    zicomm_status status = zicomm_frame_size((uint32_t)len, &size);
+    if (status != ZICOMM_OK) return status;
+    status = zicomm_egress_prepare(io->out, key, ZICOMM_KIND_DATA, 0, (const uint8_t *)data, len);
+    if (status == ZICOMM_OK) io->staged_size = size;
+    return status;
+}
+
+static zicomm_status commit_frame(Network *io, const zicomm_security_context *ctx, char *dest) {
+    zicomm_commit committed;
+    zicomm_status status = ctx ? zicomm_egress_commit_guarded(io->out, ctx, &committed)
+                                : zicomm_egress_commit(io->out, &committed);
+    if (status == ZICOMM_OK) {
+        io->committed = 1;
+        io->staged_size = 0;
+        memcpy(dest, committed.bytes.data, committed.bytes.len);
+    }
+    return status;
+}
+
+static zicomm_status cancel_frame(Network *io) {
+    zicomm_status status = zicomm_egress_cancel(io->out);
+    if (status == ZICOMM_OK) io->staged_size = 0;
+    return status;
+}
+
+static PyObject *stream_prepare(PyObject *object, PyObject *payload) {
+    PyTypeObject *type = Py_TYPE(object);
+    Stream *stream = PyObject_GetTypeData(object, type);
+    Session *self = PyObject_GetTypeData(stream->parent, Py_TYPE(stream->parent));
+    Module *module = PyType_GetModuleState(type);
+    char *data;
+    Py_ssize_t len;
+    if (PyBytes_AsStringAndSize(payload, &data, &len) < 0) return NULL;
+    if (len > ZICOMM_MAX_PAYLOAD) return native_error(module, ZICOMM_CAPACITY, "prepare");
+    pthread_mutex_lock(&self->lock);
+    zicomm_status status = self->network ?
+        prepare_frame(self->network, &stream->key, data, (size_t)len) : ZICOMM_INVALID_STATE;
+    pthread_mutex_unlock(&self->lock);
+    if (status != ZICOMM_OK) return native_error(module, status, "prepare");
+    Py_RETURN_NONE;
+}
+
+static PyObject *session_commit_prepared(PyObject *object, PyObject *args) {
+    PyObject *snapshot = NULL;
+    zicomm_security_context ctx;
+    if (!PyArg_ParseTuple(args, "|O:commit_prepared", &snapshot) ||
+        (snapshot && !read_context(snapshot, &ctx))) return NULL;
+    PyTypeObject *type = Py_TYPE(object);
+    Session *self = PyObject_GetTypeData(object, type);
+    pthread_mutex_lock(&self->lock);
+    Network *io = self->network;
+    zicomm_status status = ZICOMM_INVALID_STATE;
+    PyObject *wire = NULL;
+    if (io && io->staged_size) {
+        wire = PyBytes_FromStringAndSize(NULL, (Py_ssize_t)io->staged_size);
+        if (!wire) {
+            pthread_mutex_unlock(&self->lock);
+            return NULL;
+        }
+        char *dest = PyBytes_AsString(wire);
+        if (!dest) {
+            pthread_mutex_unlock(&self->lock);
+            Py_DECREF(wire);
+            return NULL;
+        }
+        status = commit_frame(io, snapshot ? &ctx : NULL, dest);
+    }
+    pthread_mutex_unlock(&self->lock);
+    if (status == ZICOMM_OK) return wire;
+    Py_XDECREF(wire);
+    return native_error(PyType_GetModuleState(type), status, "commit prepared");
+}
+
+static PyObject *session_cancel_prepared(PyObject *object, PyObject *ignored) {
+    (void)ignored;
+    PyTypeObject *type = Py_TYPE(object);
+    Session *self = PyObject_GetTypeData(object, type);
+    pthread_mutex_lock(&self->lock);
+    zicomm_status status = self->network ? cancel_frame(self->network) : ZICOMM_INVALID_STATE;
+    pthread_mutex_unlock(&self->lock);
+    if (status != ZICOMM_OK) return native_error(PyType_GetModuleState(type), status, "cancel prepared");
+    Py_RETURN_NONE;
+}
+
+static PyObject *send_frame(PyObject *object, PyObject *payload, const zicomm_security_context *ctx) {
     PyTypeObject *type = Py_TYPE(object);
     Stream *stream = PyObject_GetTypeData(object, type);
     Module *module = PyType_GetModuleState(type);
@@ -470,23 +715,28 @@ static PyObject *network_send(PyObject *object, PyObject *payload) {
     Network *io = self->network;
     status = ZICOMM_INVALID_STATE;
     if (io && !io->committed) {
-        status = zicomm_egress_prepare(io->out, &stream->key, ZICOMM_KIND_DATA, 0,
-                                       (const uint8_t *)data, (size_t)len);
+        status = prepare_frame(io, &stream->key, data, (size_t)len);
         if (status == ZICOMM_OK) {
-            zicomm_commit committed;
-            status = zicomm_egress_commit(io->out, &committed);
-            if (status == ZICOMM_OK) {
-                io->committed = 1;
-                memcpy(dest, committed.bytes.data, committed.bytes.len);
-            } else {
-                (void)zicomm_egress_cancel(io->out);
-            }
+            status = commit_frame(io, ctx, dest);
+            if (status != ZICOMM_OK) (void)cancel_frame(io);
         }
     }
     pthread_mutex_unlock(&self->lock);
     if (status == ZICOMM_OK) return wire;
     Py_DECREF(wire);
     return native_error(module, status, "send");
+}
+
+static PyObject *network_send(PyObject *object, PyObject *payload) {
+    return send_frame(object, payload, NULL);
+}
+
+static PyObject *network_send_guarded(PyObject *object, PyObject *args) {
+    PyObject *payload, *snapshot;
+    zicomm_security_context ctx;
+    if (!PyArg_ParseTuple(args, "OO:_commit_guarded", &payload, &snapshot) ||
+        !read_context(snapshot, &ctx)) return NULL;
+    return send_frame(object, payload, &ctx);
 }
 
 static PyObject *network_finish_send(PyObject *object, PyObject *success) {
@@ -536,11 +786,14 @@ static PyObject *network_feed(PyObject *object, PyObject *args) {
                          event == ZICOMM_PENDING ? header.payload_len : 0u);
 }
 
-static PyObject *network_take(PyObject *object, PyObject *args) {
+static PyObject *take_frame(PyObject *object, PyObject *args, int settle) {
     PyTypeObject *type = Py_TYPE(object);
     Session *self = PyObject_GetTypeData(object, type);
     Py_ssize_t len;
-    if (!PyArg_ParseTuple(args, "n:_take", &len)) return NULL;
+    PyObject *snapshot = NULL;
+    zicomm_security_context ctx;
+    if (!PyArg_ParseTuple(args, "n|O:accept_pending", &len, &snapshot) ||
+        (snapshot && !read_context(snapshot, &ctx))) return NULL;
     if (len < 0 || len > ZICOMM_MAX_PAYLOAD) {
         PyErr_SetString(PyExc_ValueError, "invalid pending payload size");
         return NULL;
@@ -561,10 +814,10 @@ static PyObject *network_take(PyObject *object, PyObject *args) {
         if (status == ZICOMM_OK && header.payload_len != (size_t)len) status = ZICOMM_INVALID_ARGUMENT;
         if (status == ZICOMM_OK) {
             zicomm_frame frame;
-            status = zicomm_ingress_accept(in, &frame);
+            status = snapshot ? zicomm_ingress_accept_guarded(in, &ctx, &frame) : zicomm_ingress_accept(in, &frame);
             if (status == ZICOMM_OK) {
                 if (len) memcpy(dest, frame.payload.data, (size_t)len);
-                status = zicomm_ingress_settle(in);
+                if (settle) status = zicomm_ingress_settle(in);
             }
         }
     }
@@ -572,6 +825,48 @@ static PyObject *network_take(PyObject *object, PyObject *args) {
     if (status == ZICOMM_OK) return result;
     Py_DECREF(result);
     return native_error(PyType_GetModuleState(type), status, "accept frame");
+}
+
+static PyObject *network_take(PyObject *object, PyObject *args) {
+    return take_frame(object, args, 1);
+}
+
+static PyObject *session_accept_pending(PyObject *object, PyObject *args) {
+    return take_frame(object, args, 0);
+}
+
+static PyObject *resolve_receive(PyObject *object, int abandon) {
+    PyTypeObject *type = Py_TYPE(object);
+    Session *self = PyObject_GetTypeData(object, type);
+    pthread_mutex_lock(&self->lock);
+    zicomm_status status = ZICOMM_INVALID_STATE;
+    if (self->network)
+        status = abandon ? zicomm_ingress_abandon(self->network->in)
+                         : zicomm_ingress_settle(self->network->in);
+    pthread_mutex_unlock(&self->lock);
+    if (status != ZICOMM_OK) return native_error(PyType_GetModuleState(type), status, "resolve receive");
+    Py_RETURN_NONE;
+}
+
+static PyObject *session_abandon(PyObject *object, PyObject *ignored) {
+    (void)ignored;
+    return resolve_receive(object, 1);
+}
+
+static PyObject *session_settle_receive(PyObject *object, PyObject *ignored) {
+    (void)ignored;
+    return resolve_receive(object, 0);
+}
+
+static PyObject *session_fail(PyObject *object, PyObject *ignored) {
+    (void)ignored;
+    PyTypeObject *type = Py_TYPE(object);
+    Session *self = PyObject_GetTypeData(object, type);
+    pthread_mutex_lock(&self->lock);
+    zicomm_status status = self->native ? zicomm_session_fail(self->native) : ZICOMM_INVALID_STATE;
+    pthread_mutex_unlock(&self->lock);
+    if (status != ZICOMM_OK) return native_error(PyType_GetModuleState(type), status, "fail session");
+    Py_RETURN_NONE;
 }
 
 static PyObject *network_eof(PyObject *object, PyObject *ignored) {
@@ -587,6 +882,17 @@ static PyObject *network_eof(PyObject *object, PyObject *ignored) {
 }
 
 static PyMethodDef session_methods[] = {
+    {"start_frames", network_start, METH_NOARGS, "Initialize frame coordinators."},
+    {"feed", network_feed, METH_VARARGS, "Feed trusted bytes at the specified offset."},
+    {"accept_pending", session_accept_pending, METH_VARARGS, "Copy the pending payload and retain the native acceptance until settlement."},
+    {"settle_receive", session_settle_receive, METH_NOARGS, "Settle an accepted frame."},
+    {"abandon_pending", session_abandon, METH_NOARGS, "Abandon an unaccepted frame and terminate parsing."},
+    {"commit_prepared", session_commit_prepared, METH_VARARGS, "Commit a prepared frame, optionally with a current evidence snapshot."},
+    {"cancel_prepared", session_cancel_prepared, METH_NOARGS, "Cancel an unpublished preparation."},
+    {"finish_send", network_finish_send, METH_O, "Confirm handoff or explicitly fail the commitment."},
+    {"finish_receive", network_eof, METH_NOARGS, "Declare receive EOF."},
+    {"open_stream_guarded", session_open_guarded, METH_O, "Open using a current evidence snapshot."},
+    {"fail", session_fail, METH_NOARGS, "Fail the native session."},
     {"_network_start", network_start, METH_NOARGS, NULL},
     {"_finish_send", network_finish_send, METH_O, NULL},
     {"_feed", network_feed, METH_VARARGS, NULL},
@@ -597,6 +903,9 @@ static PyMethodDef session_methods[] = {
     {NULL}
 };
 static PyMethodDef stream_methods[] = {
+    {"prepare", stream_prepare, METH_O, "Prepare without consuming a sequence."},
+    {"commit", network_send, METH_O, "Prepare and commit a trusted-host frame."},
+    {"commit_guarded", network_send_guarded, METH_VARARGS, "Prepare and commit with current authorization, canceling preparation on denial."},
     {"_commit", network_send, METH_O, NULL},
     {"close", stream_close, METH_NOARGS, "Retire this logical stream."},
     {NULL}
@@ -633,7 +942,7 @@ static int add_exception(PyObject *module, PyObject **slot, const char *name, Py
 
 static int module_exec(PyObject *module) {
     if (zicomm_abi_version() != ZICOMM_ABI_VERSION) {
-        PyErr_SetString(PyExc_ImportError, "Zicomm ABI 1.0.0 is required");
+        PyErr_SetString(PyExc_ImportError, "Zicomm ABI 1.1.0 is required");
         return -1;
     }
     Module *state = PyModule_GetState(module);
@@ -641,6 +950,7 @@ static int module_exec(PyObject *module) {
         add_exception(module, &state->invalid_state, "zicomm.InvalidStateError", state->error) < 0 ||
         add_exception(module, &state->capacity, "zicomm.CapacityError", state->error) < 0 ||
         add_exception(module, &state->sequence, "zicomm.SequenceError", state->error) < 0) return -1;
+    if (add_exception(module, &state->authorization, "zicomm.AuthorizationError", state->error) < 0) return -1;
     state->session_type = PyType_FromModuleAndSpec(module, &session_spec, NULL);
     if (!state->session_type) return -1;
     state->stream_type = PyType_FromModuleAndSpec(module, &stream_spec, NULL);
@@ -657,6 +967,7 @@ static int module_traverse(PyObject *module, visitproc visit, void *arg) {
     Py_VISIT(state->invalid_state);
     Py_VISIT(state->capacity);
     Py_VISIT(state->sequence);
+    Py_VISIT(state->authorization);
     return 0;
 }
 
@@ -668,6 +979,7 @@ static int module_clear(PyObject *module) {
     Py_CLEAR(state->invalid_state);
     Py_CLEAR(state->capacity);
     Py_CLEAR(state->sequence);
+    Py_CLEAR(state->authorization);
     return 0;
 }
 
@@ -681,6 +993,10 @@ static PyMethodDef methods[] = {
 #ifdef ZICOMM_TEST_HOOKS
     {"_lifecycle_probe", zicomm_lifecycle_probe, METH_VARARGS, NULL},
 #endif
+    {"_transport_capabilities", transport_capabilities, METH_O, NULL},
+    {"_policy", policy_new, METH_VARARGS, NULL},
+    {"_identity", evaluate_identity, METH_O, NULL},
+    {"_authorize", authorize_policy, METH_VARARGS, NULL},
     {"encode", KEYWORDS(encode), METH_VARARGS | METH_KEYWORDS, "Encode a DATA frame."},
     {"decode", decode, METH_O, "Decode one frame into Python-owned values."},
     {NULL}

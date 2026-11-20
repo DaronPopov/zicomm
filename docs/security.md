@@ -99,3 +99,8 @@ Cleanup remains available after denial or transport failure. Release accepted re
 Direct Zig session and coordinator operations and the existing C ABI and Python interfaces remain trusted-host paths. Applications requiring authorization must route the relevant operations through the guard and keep these direct entry points within the trusted host. SEC-03 adds no quota system and performs no independent certificate or application-user verification.
 
 [Native TLS adapter](native-transports.md#ownership-and-host-scheduling)
+
+
+## C ABI and CPython bridge
+
+ABI 1.1 exposes identity evaluation, immutable caller-backed policy, standalone authorization, all three guarded mutations, and explicit pending ingress abandonment. C uses the same serialized owner and evidence contract as Zig. The CPython extension owns backing for its policy object and holds the snapshot live across each native call. The connection owner opts into guarded operations using `configure_policy`. TLS DNS evidence is derived only from a configured expected DNS name matched to an exact SAN on that verified connection. Direct application evidence remains a trusted-host assertion. Frame copies returned to Python have independent lifetime, while native settlement still follows the coordinator contract. [C interface and ownership](abi.md#identity-policy-and-guarded-operations) · [Guarded Python operations](python.md#guarded-python-operations)
