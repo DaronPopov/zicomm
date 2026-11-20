@@ -1,7 +1,7 @@
 const std = @import("std");
 const PeerSecurity = @import("zicomm").transport.PeerSecurity;
 const Evidence = @import("evidence.zig").Evidence;
-const max_dns_bytes = 253;
+pub const max_dns_bytes = 253;
 
 pub const Identity = union(enum) {
     tls_dns: DnsName,
@@ -40,7 +40,7 @@ pub fn evaluate(state: PeerSecurity, evidence: Evidence) Decision {
     return .{ .accepted = .{ .tls_dns = dns } };
 }
 
-fn valid_dns_name(name: []const u8) bool {
+pub fn valid_dns_name(name: []const u8) bool {
     if (name.len == 0 or name.len > max_dns_bytes) return false;
     var labels = std.mem.splitScalar(u8, name, '.');
     var final_all_digits = true;
