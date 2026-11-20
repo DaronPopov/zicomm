@@ -83,4 +83,5 @@ comptime {
     _ = @import("bench/root.zig");
     _ = @import("harness/report.zig");
     _ = @import("stress/controls.zig");
+    _ = @import("active_set/root.zig");
 }

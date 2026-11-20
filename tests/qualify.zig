@@ -12,7 +12,12 @@ const fixtures = @import("harness/fixtures.zig");
 const metrics = @import("harness/metrics.zig");
 const reporting = @import("harness/report.zig");
 
-pub fn main(init: std.process.Init) !void {
+pub const main = if (@import("qualification_options").active_set)
+    @import("active_set/root.zig").bench.main
+else
+    legacyMain;
+
+fn legacyMain(init: std.process.Init) !void {
     var args = try init.minimal.args.iterateAllocator(init.arena.allocator());
     defer args.deinit();
     _ = args.next();

@@ -9,3 +9,4 @@
 | [Native transports](native-transports.md) | Build options, TCP, Unix IPC, TLS, HTTP/2, and WebSocket integration. |
 | [Qualification](test-harness.md) | Correctness checks, stress workloads, and benchmark commands. |
 | [Performance](performance.md) | Measurement methodology, TCP and TLS scaling, and backpressure results. |
+| [Bounded active-set qualification](active-set-qualification.md) | Frame obligations, carrier progress, latency, and memory across five active capacities. |

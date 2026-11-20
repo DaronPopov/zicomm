@@ -14,6 +14,20 @@ pub const Sample = struct {
     worker_ops_per_s: []const ?f64 = &.{},
 };
 
+pub const ActiveTiming = struct {
+    cpu_time_ns: ?u64,
+    p50_frame_latency_ns: ?u64,
+    p99_frame_latency_ns: ?u64,
+};
+
+pub const ActiveSet = struct {
+    nominal_payload_capacity: usize,
+    allocated_fixture_bytes: usize,
+    total_framed_bytes: usize,
+    progress: @import("../active_set/scenarios.zig").Counts,
+    timing: []const ActiveTiming,
+};
+
 pub const Record = struct {
     workload: []const u8,
     workers: usize = 1,
@@ -41,6 +55,15 @@ pub const Output = struct {
     clock_resolution_ns: i96,
 
     pub fn write(self: Output, record: Record, baseline: ?f64) !f64 {
+        return self.writeRecord(record, baseline, {});
+    }
+
+    pub fn writeActive(self: Output, record: Record, active: ActiveSet, baseline: ?f64) !f64 {
+        return self.writeRecord(record, baseline, active);
+    }
+
+    fn writeRecord(self: Output, record: Record, baseline: ?f64, details: anytype) !f64 {
+        const active = @TypeOf(details) != void;
         if (record.samples.len > metrics.max_samples) return error.InvalidSampleCount;
         var durations: [metrics.max_samples]u64 = undefined;
         for (record.samples, durations[0..record.samples.len]) |sample, *ns| ns.* = sample.elapsed_ns;
@@ -60,7 +83,7 @@ pub const Output = struct {
                 .clock_resolution_ns = self.clock_resolution_ns,
                 .seed = fixtures.seed,
                 .sample_count = record.samples.len,
-                .data = record,
+                .data = if (active) .{ .record = record, .active_set = details } else record,
                 .duration = summary,
                 .median_rates = rates,
                 .min_ops_per_s = min_rate,
@@ -81,6 +104,11 @@ pub const Output = struct {
             });
             if (record.adapter_capacity != 0)
                 try self.writer.print(" adapter_capacity={d} write_chunk_B={d}", .{ record.adapter_capacity, record.write_chunk_bytes });
+            if (active) try self.writer.print(" peak_active={d} peak_active_B={d} peak_carrier_B={d} write_stalls={d} read_stalls={d}", .{
+                details.progress.observed_peak_active_frames, details.progress.observed_peak_active_bytes,
+                details.progress.peak_buffered_bytes,         details.progress.producer_stall_count,
+                details.progress.receiver_stall_count,
+            });
             if (ratio) |value| try self.writer.print(" scaling={d:.2}x", .{value});
             try self.writer.writeByte('\n');
         }

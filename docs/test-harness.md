@@ -1,6 +1,6 @@
 # Qualification harness
 
-`tests/root.zig` runs the deterministic correctness suite, including bounded harness self-tests. `tests/qualify.zig` is the separate benchmark and stress executable. Shared fixtures and metrics live under `tests/harness/`. Workloads live under `tests/bench/` and `tests/stress/`.
+`tests/root.zig` runs the deterministic correctness suite, including bounded harness self-tests. `tests/qualify.zig` provides the entry point for the benchmark and stress executable and for the separate active-set executable. Shared fixtures and metrics live under `tests/harness/`. Workloads live under `tests/bench/` and `tests/stress/`.
 
 ```sh
 zig build
@@ -37,6 +37,14 @@ zig build stress -Doptimize=ReleaseFast -- --work wire --payload 65536 --cycles 
 ```
 
 Stress accepts `--work pipeline|startup|integer|memory|wire|ingress|egress|transport`. The default pipeline is the full independent correctness workload. Startup dispatches one no-work completion per worker. Integer updates one local accumulator and memory updates a 64 KiB private array. Wire encodes, decodes, assembles, verifies, and settles one frame per iteration, with payloads from 1 through 65,536 bytes. Use `--ready` to wait for explicit worker readiness before releasing the common event. Readiness is an experimental control. The host waits for readiness only after successful creation of all requested workers, so the partial-spawn cleanup path releases and joins the started prefix without waiting for missing workers.
+
+## Bounded active-set sweep
+
+```sh
+zig build active-set -Doptimize=ReleaseFast -- --json
+```
+
+Use `--samples N` for an odd count from 5 through 15 (default 5). The target runs only the six active-set scenarios. `zig build test` runs their deterministic correctness cases. See the [active-set qualification](active-set-qualification.md) for the matrix, metrics, and results.
 
 ## Coverage and native adapters
 

@@ -241,10 +241,29 @@ pub fn build(b: *std.Build) void {
         }),
     });
     b.step("harness-build", "Compile the qualification executable").dependOn(&qualification.step);
+    const legacy_options = b.addOptions();
+    legacy_options.addOption(bool, "active_set", false);
+    qualification.root_module.addOptions("qualification_options", legacy_options);
     for ([_][]const u8{ "bench", "stress" }) |mode| {
         const run = b.addRunArtifact(qualification);
         run.addArg(mode);
         if (b.args) |args| run.addArgs(args);
         b.step(mode, b.fmt("Run the {s} qualification mode", .{mode})).dependOn(&run.step);
     }
+
+    const active_options = b.addOptions();
+    active_options.addOption(bool, "active_set", true);
+    const active_set = b.addExecutable(.{
+        .name = "zicomm-active-set",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/qualify.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zicomm", .module = zicomm }},
+        }),
+    });
+    active_set.root_module.addOptions("qualification_options", active_options);
+    const run_active_set = b.addRunArtifact(active_set);
+    if (b.args) |args| run_active_set.addArgs(args);
+    b.step("active-set", "Run the bounded active-set qualification sweep").dependOn(&run_active_set.step);
 }
