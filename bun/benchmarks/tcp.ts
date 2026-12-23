@@ -23,6 +23,7 @@ async function test(mode: string, n: number, m: number, window: number) {
   const { promise, resolve, reject } = Promise.withResolvers<void>()
   const timer = setTimeout(() => reject(Error("timeout")), 20000)
   let closed = 0
+  const a=new Float64Array(16),lastWrite=[0,0]
   function endpoint(client: boolean) {
     const owned = mode === "owned" ? new Session(m) : null
     const ref = mode === "reference" ? new Reference(m) : null
@@ -44,7 +45,7 @@ async function test(mode: string, n: number, m: number, window: number) {
       if (held || finished) return
       while (sent < (client ? Math.min(received + window, (trial + 2) * N) : received)) {
         if (!wire) {
-          const id = (sent % m) + 1,
+          let t=now();const id = (sent % m) + 1,
             seq = BigInt(Math.floor(sent / m))
           if (client) {
             if (sent % N === 0) {
@@ -56,21 +57,27 @@ async function test(mode: string, n: number, m: number, window: number) {
           }
           if (owned) wire = owned.commit(id, p).wire
           else if (s) {
-            const assigned = native ? native.send(id, p) : ref!.send(keys[id - 1]!, p)
+            a[0]+=now()-t;t=now()
+            native!.prepare(id,p);a[1]+=now()-t;t=now()
+            const assigned=native!.commit();a[2]+=now()-t;t=now()
             if (assigned !== seq) throw Error("send order")
-            s.wire(tx)
+            s.wire(tx);a[3]+=now()-t
             wire = tx
           } else wire = mode === "lite" ? tsEncode(id, seq, p) : tx
         }
-        const k = sock.write(offset ? wire.subarray(offset) : wire)
+        let t=now()
+        const suffix=offset?wire.subarray(offset):wire
+        if(offset)a[5]+=now()-t
+        t=now();const k=sock.write(suffix)
+        const end=now();lastWrite[+client]=end;a[4]+=end-t;a[12]++
         if (k < 0) throw Error("write")
         offset += k
         if (offset < stride) {
-          held = true
+          a[13]++;held = true
           return
         }
         owned?.sent()
-        s?.sent()
+        t=now();s?.sent();a[11]+=now()-t
         sent++
         wire = null
         offset = 0
@@ -94,13 +101,15 @@ async function test(mode: string, n: number, m: number, window: number) {
         if (++closed === 2) resolve()
       },
       data(sock: Bun.Socket, b: Buffer) {
+        if(lastWrite[+!client]){a[6]+=now()-lastWrite[+!client];lastWrite[+!client]=0}
+        a[14]++
         while (b.length) {
           const id = (received % m) + 1,
             seq = BigInt(Math.floor(received / m))
           const k = Math.min(stride - used, b.length)
           const part = k === b.length ? b : b.subarray(0, k)
           if (s) {
-            if (s.feed(part) !== k) throw Error("cursor")
+            const t=now(),used=s.feed(part,false);a[7]+=now()-t;a[15]++;if (used !== k) throw Error("cursor")
           } else if (owned) {
             if (owned.feed(part).used !== k) throw Error("cursor")
           } else if (mode === "lite") rx.set(part, used)
@@ -109,8 +118,10 @@ async function test(mode: string, n: number, m: number, window: number) {
           if (used < stride) continue
           used = 0
           if (s) {
-            if (s.id !== id || s.seq !== seq || s.length !== n || s.kind !== 2) throw Error("metadata")
-            s.settle()
+            let t=now();native!.accept();a[8]+=now()-t;t=now()
+            const item={id:s.id,seq:s.seq,length:s.length,kind:s.kind};a[9]+=now()-t;t=now()
+            if (item.id !== id || item.seq !== seq || item.length !== n || item.kind !== 2) throw Error("metadata")
+            a[10]+=now()-t;t=now();s.settle();a[11]+=now()-t
           } else if (owned || mode === "lite") {
             const f = owned ? owned.accept() : tsDecode(rx)
             if (f.id !== id || f.seq !== seq || f.payload.length !== n || f.kind !== 2)
@@ -122,7 +133,7 @@ async function test(mode: string, n: number, m: number, window: number) {
           if (client && received % N === 0) {
             const dt = now() - start,
               u = process.cpuUsage(cpu)
-            if (trial >= 0) emit("tcp-" + mode, n, m, window, trial, N, dt, times, u, lag)
+            if(trial>=0)console.log([n,window,trial,N,dt,...a].join(","));a.fill(0)
             if (++trial === 5) {
               finished = true
               sock.end()
@@ -145,8 +156,5 @@ async function test(mode: string, n: number, m: number, window: number) {
     clearInterval(tick)
   }
 }
-console.log(header)
-for (const n of sizes)
-  for (const m of streams)
-    for (const w of [1, 16])
-      for (const mode of ["raw", "lite", "owned", "reference", "native"]) await test(mode, n, m, w)
+console.log("n,window,trial,N,ns,submission,prepare,commit,wire,write,shortSuffix,dispatch,feed,admit,result,consumer,settle,writes,short,callbacks,feeds")
+for(const n of [64,65536]) for(const w of [1,128]) await test("native",n,8,w)
