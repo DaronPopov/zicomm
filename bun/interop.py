@@ -20,8 +20,8 @@ def peer(mode,port,n,fail=False):
         if mode=='server': assert p.stdout.readline().strip()=='ready'
         yield
         out=p.communicate(timeout=22)[0]
-        assert bool(p.returncode)==fail,out
-        print(mode,n,out.strip().replace('\n',' '))
+        assert p.returncode==(1 if fail else 0),out
+        print(mode,n,out.strip().replace("\n"," ") or "expected failure")
     finally:
         if p.poll() is None: p.kill(); p.wait()
 

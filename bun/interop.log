@@ -1,24 +1,15 @@
-<frozen site>:84: RuntimeWarning: Unexpected value in sys.prefix, expected /home/daron/zicommlocal/.venv, got /home/daron/zicommlocal/bun/../.venv
-<frozen site>:84: RuntimeWarning: Unexpected value in sys.exec_prefix, expected /home/daron/zicommlocal/.venv, got /home/daron/zicommlocal/bun/../.venv
-73 |       }
-74 |      }
-75 |     }catch(e){end(e)}
-76 |    },
-77 |    end(s:Bun.Socket){
-78 |     try{assert.equal(index,ids.length);session.finish();end();s.end()}catch(e){end(e)}
-                    ^
-AssertionError: Expected values to be strictly equal:
-
-0 !== 8
-
- generatedMessage: true,
-     actual: 0,
-   expected: 8,
-   operator: "strictEqual",
-       diff: "simple",
-       code: "ERR_ASSERTION"
-
-      at end (/home/daron/zicommlocal/bun/tcp.ts:78:16)
+$ sh native.sh && "$(realpath ..)/.venv/bin/python" interop.py
+ 7 | const c = dlopen("libc.so.6", {
+ 8 |  posix_memalign:{args:["ptr","usize","usize"],returns:"i32"},
+ 9 |  free:{args:["ptr"],returns:"void"},
+10 |  memcpy:{args:["ptr","ptr","usize"],returns:"ptr"}
+11 | }).symbols
+12 | function check(status:number){if(status) throw Error("native status "+status)}
+                                                    ^
+error: native status 7
+      at check (/home/daron/zicommlocal/bun/index.ts:12:48)
+      at finish (/home/daron/zicommlocal/bun/index.ts:126:63)
+      at end (/home/daron/zicommlocal/bun/tcp.ts:80:17)
 
 Bun v1.5.0 (Linux x64)
 client 1 {   short: 0,   drains: 0, }
@@ -43,7 +34,7 @@ client 128 {   short: 6,   drains: 6, }
 C accepted 128
 client 128 {   short: 0,   drains: 0, }
 server 128 {   short: 0,   drains: 0, }
-client 128 {   short: 2,   drains: 2, }
+client 128 {   short: 0,   drains: 0, }
 server 128 {   short: 0,   drains: 0, }
-server 1 
+server 1 expected failure
 truncated disconnect rejected
