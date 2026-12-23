@@ -1,4 +1,4 @@
-import socket, subprocess as sp, time, zicomm
+import re, socket, subprocess as sp, time, zicomm
 from contextlib import contextmanager
 
 host = '127.0.0.1'
@@ -14,14 +14,22 @@ def schedule(n):
             yield k, bytes((k*31+r+i)&255 for i in range(size))
 
 @contextmanager
-def peer(mode,port,n,fail=False):
-    p=sp.Popen(['bun','tcp.ts',mode,str(port),str(n),'frag'],stdout=sp.PIPE,text=True)
+def peer(mode,port,n,fail=False,slow=False):
+    p=sp.Popen(['bun','tcp.ts',mode,str(port),str(n),'frag'],stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
     try:
         if mode=='server': assert p.stdout.readline().strip()=='ready'
         yield
         out=p.communicate(timeout=22)[0]
         assert p.returncode==(1 if fail else 0),out
-        print(mode,n,out.strip().replace("\n"," ") or "expected failure")
+        if fail:
+            assert "native status 7" in out,out
+            print("native status 7 at truncated EOF")
+        else:
+            if mode=="client":
+                short,drains=map(int,re.findall(r"(?:short|drains): (\d+)",out))
+                assert drains>=short
+                if slow: assert short>0,"backpressure unobserved"
+            print(mode,n,out.strip().replace("\n"," "))
     finally:
         if p.poll() is None: p.kill(); p.wait()
 
@@ -32,7 +40,7 @@ for n in [1,8,32,128]:
         port=listener.getsockname()[1]
         listener.listen()
         listener.settimeout(5)
-        with peer('client',port,n):
+        with peer('client',port,n,slow=n==128):
             raw,_=listener.accept()
             raw.settimeout(5)
             with zicomm.adopt_socket(raw,capacity=n) as conn:

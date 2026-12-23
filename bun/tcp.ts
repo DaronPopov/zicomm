@@ -57,9 +57,10 @@ export function transfer(server:boolean,port:number,n:number,fragment=false,roun
    }catch(e){end(e)}
   }
   const socket={
-   open(s:Bun.Socket){sock=s;listener?.stop();pump()},
+   open(s:Bun.Socket){if(done||sock){s.terminate();return}sock=s;listener?.stop();pump()},
    drain(){if(index<ids.length){drains++;pump()}},
-   data(_:Bun.Socket,b:Buffer){
+   data(source:Bun.Socket,b:Buffer){
+    if(done||source!==sock)return
     try{
      assert(server)
      while(b.length){
@@ -75,9 +76,10 @@ export function transfer(server:boolean,port:number,n:number,fragment=false,roun
     }catch(e){end(e)}
    },
    end(s:Bun.Socket){
-    try{assert.equal(index,ids.length);session.finish();end();s.end()}catch(e){end(e)}
+    if(done)return
+    try{session.finish();assert.equal(index,ids.length);end();s.end()}catch(e){end(e)}
    },
-   close(){end(Error("premature close"))},
+   close(source:Bun.Socket){if(source===sock)end(Error("premature close"))},
    error(_:Bun.Socket,e:Error){end(e)}
   }
   try{
