@@ -60,5 +60,19 @@ if (isMainThread) {
     }
     session.settle()
   }
+  if (session instanceof Native) {
+    const plan = new Uint32Array([1, 0, 4096, 1, 0, 4096])
+    for (let i = 0; i < 100; i++) {
+      session.queue(p, plan, 2, 8240)
+      session.write({
+        write(b: Uint8Array) {
+          const meta = session.consume(b)
+          assert.equal(meta[1], 2)
+          assert.equal(meta[3], 2000 + 2 * i)
+          return b.length
+        },
+      } as Bun.Socket)
+    }
+  }
   parentPort!.postMessage(2000)
 }

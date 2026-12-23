@@ -12,9 +12,10 @@ export class Reference {
   #closed = false
   #failed = false
   #ended = false
-  #tx = new Uint8Array(65560)
+  #tx: Uint8Array
+  #at = 0
   #rx = new Uint8Array(65560)
-  #out = new DataView(this.#tx.buffer)
+  #out: DataView
   #in = new DataView(this.#rx.buffer)
   #sending = false
   #prepared?: Slot
@@ -23,7 +24,9 @@ export class Reference {
   #need = 24
   #accepted = false
   #cap: number
-  constructor(cap: number) {
+  constructor(cap: number, tx = new Uint8Array(65560)) {
+    this.#tx = tx
+    this.#out = new DataView(tx.buffer, tx.byteOffset, tx.length)
     valid(Number.isInteger(cap) && cap > 0 && cap <= 128)
     this.#cap = cap
   }
@@ -49,17 +52,20 @@ export class Reference {
     valid(!this.#sending && !this.#prepared && !this.#accepted)
     this.#slots.delete(k.id)
   }
-  prepare(k: Key, p: Uint8Array) {
+  prepare(k: Key, p: Uint8Array, at = 0) {
+    valid(Number.isInteger(at) && at >= 0 && at + p.length + 24 <= this.#tx.length)
+
     const s = this.#lookup(k),
       n = size(p)
     valid(!this.#sending && !this.#prepared)
+    this.#at = at
     const d = this.#out
-    d.setUint32(0, 0x5a434f4d)
-    d.setUint16(4, 1)
-    d.setUint16(6, 512)
-    d.setUint32(8, k.id)
-    d.setUint32(20, n)
-    this.#tx.set(p, 24)
+    d.setUint32(at + 0, 0x5a434f4d)
+    d.setUint16(at + 4, 1)
+    d.setUint16(at + 6, 512)
+    d.setUint32(at + 8, k.id)
+    d.setUint32(at + 20, n)
+    this.#tx.set(p, at + 24)
     this.#prepared = s
     this.#bytes = n + 24
   }
@@ -78,19 +84,19 @@ export class Reference {
       throw Error("exhausted")
     }
     s.tx = advance(seq)
-    this.#out.setBigUint64(12, seq)
+    this.#out.setBigUint64(this.#at + 12, seq)
     this.#prepared = undefined
     this.#sending = true
     return seq
   }
-  send(k: Key, p: Uint8Array) {
-    this.prepare(k, p)
+  send(k: Key, p: Uint8Array, at = 0) {
+    this.prepare(k, p, at)
     return this.commit()
   }
   wire(b: Uint8Array) {
     this.#live()
     valid(this.#sending && size(b, 65560) >= this.#bytes)
-    b.set(this.#tx.subarray(0, this.#bytes))
+    b.set(this.#tx.subarray(this.#at, this.#at + this.#bytes))
   }
   sent() {
     this.#live()
@@ -99,7 +105,7 @@ export class Reference {
   }
   local() {
     valid(this.#sending && this.#used === 0)
-    this.feed(this.#tx.subarray(0, this.#bytes))
+    this.feed(this.#tx.subarray(this.#at, this.#at + this.#bytes))
   }
   feed(b: Uint8Array) {
     this.#live()

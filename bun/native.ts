@@ -1,5 +1,9 @@
 import { dlopen, type Pointer } from "bun:ffi"
 import { check, valid, idOK, size, dir, backing, length } from "./abi"
+const tag = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint32Array.prototype),
+  Symbol.toStringTag,
+)!.get!
 const P = "ptr",
   U = "u32",
   R = "i32"
@@ -74,11 +78,11 @@ export class Native {
     valid(Number.isInteger(bytes) && bytes >= 24 && bytes <= 1048576)
     valid(length.call(this.#tx) === 258)
     valid(
-      plan instanceof Uint32Array &&
+      tag.call(plan) === "Uint32Array" &&
         length.call(plan) >= count * 3 &&
         backing.call(plan) instanceof ArrayBuffer,
     )
-    valid(backing.call(plan) !== this.#tx.buffer && backing.call(data) !== this.#tx.buffer)
+    valid(backing.call(plan) !== backing.call(this.#tx) && backing.call(data) !== backing.call(this.#tx))
     const n = size(data, 1048576)
     if (this.#slab.length < bytes) this.#slab = new Uint8Array(bytes)
     const code = z.pack_frames(this.#live(), n ? data : null, n, plan, count, this.#slab, bytes, this.#tx)
@@ -107,7 +111,9 @@ export class Native {
   }
 
   consume(input: Uint8Array, limit = 128) {
-    valid(Number.isInteger(limit) && limit >= 1 && limit <= 128 && backing.call(input) !== this.#rx.buffer)
+    valid(
+      Number.isInteger(limit) && limit >= 1 && limit <= 128 && backing.call(input) !== backing.call(this.#rx),
+    )
     valid(length.call(this.#rx) === 642)
     const n = size(input, 1048576)
     check(z.consume_frames(this.#live(), n ? input : null, n, limit, this.#rx))

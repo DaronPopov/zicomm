@@ -5,7 +5,7 @@ import { now, emit, sizes, streams, header } from "./measure"
 
 const opts = process.env
 const trials = Number(opts.TRIALS || 5)
-const modes = ["raw", "lite", "owned", "reference", "refpack", "native", "pack"]
+const modes = ["raw", "lite", "owned", "reference", "refpack", "refdirect", "native", "pack"]
 const extra =
   "depth,budget,session,nodelay,writes,write_bytes,short,callbacks,max_frames,max_bytes,peak_queue,calls,rx_calls,deferrals,end_ns"
 async function test(
@@ -67,7 +67,10 @@ async function test(
   function endpoint(client: boolean) {
     const packed = ["pack", "tx"].includes(mode),
       batched = ["pack", "rx"].includes(mode)
-    const ref = mode === "reference" || mode === "refpack" ? new Reference(m) : null
+    const grouped = mode === "refpack" || mode === "refdirect"
+    const tx = new Uint8Array(grouped ? budget : max + 24)
+    const ref =
+      mode === "reference" || grouped ? new Reference(m, mode === "refdirect" ? tx : undefined) : null
     const owned = mode === "owned" ? new Session(m) : null
     const native = packed || batched || mode === "native" ? new Native(m) : null
     const keys = Array.from({ length: m }, (_, i) => {
@@ -75,8 +78,7 @@ async function test(
       return ref?.open(i + 1)
     })
     const plan = new Uint32Array(384)
-    const tx = new Uint8Array(mode === "refpack" ? budget : max + 24),
-      rx = new Uint8Array(max + 24)
+    const rx = new Uint8Array(max + 24)
     let sent = 0,
       received = 0,
       used = 0,
@@ -96,7 +98,7 @@ async function test(
             lag = 0
             cpu = process.cpuUsage()
           }
-          let limit = packed || mode === "refpack" ? depth : 1
+          const limit = packed || grouped ? depth : 1
           total = 0
           while (pending < limit && sent + pending < end) {
             const i = sent + pending,
@@ -133,9 +135,9 @@ async function test(
                 native.wire(tx)
                 calls += 2
               } else if (ref) {
-                if (ref.send(keys[id - 1]!, p) !== seq) throw Error("send")
-                ref.wire(tx.subarray(at, at + p.length + 24))
-                if (mode === "refpack") ref.sent()
+                if (ref.send(keys[id - 1]!, p, mode === "refdirect" ? at : 0) !== seq) throw Error("send")
+                if (mode !== "refdirect") ref.wire(tx.subarray(at, at + p.length + 24))
+                if (grouped) ref.sent()
               } else if (mode === "lite") wire = tsEncode(id, seq, p)
               at += p.length + 24
             }

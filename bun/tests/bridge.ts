@@ -219,3 +219,14 @@ console.log("workspace, lifecycle, GC, sequence bounds and batch progress passed
   assert.deepEqual(out, p)
   held.close(true)
 }
+
+{
+  const slab = new Uint8Array(54)
+  using ref = new Reference(1, slab)
+  const k = ref.open(1)
+  for (let i = 0; i < 2; i++) {
+    ref.send(k, p, i * 27)
+    ref.sent()
+    assert.deepEqual(slab.subarray(i * 27, i * 27 + 27), encode(1, BigInt(i), p))
+  }
+}
