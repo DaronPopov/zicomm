@@ -1,0 +1,49 @@
+<frozen site>:84: RuntimeWarning: Unexpected value in sys.prefix, expected /home/daron/zicommlocal/.venv, got /home/daron/zicommlocal/bun/../.venv
+<frozen site>:84: RuntimeWarning: Unexpected value in sys.exec_prefix, expected /home/daron/zicommlocal/.venv, got /home/daron/zicommlocal/bun/../.venv
+73 |       }
+74 |      }
+75 |     }catch(e){end(e)}
+76 |    },
+77 |    end(s:Bun.Socket){
+78 |     try{assert.equal(index,ids.length);session.finish();end();s.end()}catch(e){end(e)}
+                    ^
+AssertionError: Expected values to be strictly equal:
+
+0 !== 8
+
+ generatedMessage: true,
+     actual: 0,
+   expected: 8,
+   operator: "strictEqual",
+       diff: "simple",
+       code: "ERR_ASSERTION"
+
+      at end (/home/daron/zicommlocal/bun/tcp.ts:78:16)
+
+Bun v1.5.0 (Linux x64)
+client 1 {   short: 0,   drains: 0, }
+C accepted 1
+client 1 {   short: 0,   drains: 0, }
+server 1 {   short: 0,   drains: 0, }
+client 1 {   short: 0,   drains: 0, }
+server 1 {   short: 0,   drains: 0, }
+client 8 {   short: 0,   drains: 0, }
+C accepted 8
+client 8 {   short: 0,   drains: 0, }
+server 8 {   short: 0,   drains: 0, }
+client 8 {   short: 0,   drains: 0, }
+server 8 {   short: 0,   drains: 0, }
+client 32 {   short: 1,   drains: 1, }
+C accepted 32
+client 32 {   short: 0,   drains: 0, }
+server 32 {   short: 0,   drains: 0, }
+client 32 {   short: 0,   drains: 0, }
+server 32 {   short: 0,   drains: 0, }
+client 128 {   short: 6,   drains: 6, }
+C accepted 128
+client 128 {   short: 0,   drains: 0, }
+server 128 {   short: 0,   drains: 0, }
+client 128 {   short: 2,   drains: 2, }
+server 128 {   short: 0,   drains: 0, }
+server 1 
+truncated disconnect rejected

@@ -1,0 +1,15 @@
+dc656179d21692c9e197fb412fdf6c70a9931a720e6e042e8ed513ade890a5b8  ../zig-out/b01/a/lib/libzicomm.so
+b3988355a44e62d3efbf8a29e5891136caac620e91ce3da9e737cae8393af7a1  ../zig-out/b01/libzicomm.so
+   [1ms]  bundle  4 modules
+ [118ms] compile  ../zig-out/b01/probe
+ff4da58408ed035c3be3d87b03250509d2a66649e47b6529b25dcfab8be68894  ../zig-out/b01/probe
+6783a3beb6ae58ac33d42568e20dfc2ea12d390e35c9833ee5c72a79ed5f3141  ../zig-out/b01/b/lib/libzicomm.so
+b3988355a44e62d3efbf8a29e5891136caac620e91ce3da9e737cae8393af7a1  ../zig-out/b01/libzicomm.so
+   [1ms]  bundle  4 modules
+ [125ms] compile  ../zig-out/b01/probe
+ff4da58408ed035c3be3d87b03250509d2a66649e47b6529b25dcfab8be68894  ../zig-out/b01/probe
+161184272 probe
+30376 libzicomm.so
+openat(AT_FDCWD, "/tmp/.bun-1000-a29e2858c9e3e782.so", O_RDONLY|O_CLOEXEC) = 5
+16842752 /$bunfs/root/libzicomm-vj03wwtr.so
+launch through exit ms [4.314678, 4.228389, 4.28487, 3.978705, 3.840611, 3.78984, 4.429407, 4.059668, 4.239524, 4.118204] median 4.1732965

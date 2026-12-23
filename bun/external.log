@@ -1,0 +1,18 @@
+   [2ms]  bundle  3 modules
+  [43ms] compile  /tmp/tmp.IiKyGSW7OV/p1/probe
+f530bd6f71ae98993c58b7410440ac01a841c810a98fc95224516442c8eb5d58  probe
+537d90c7f9889b2eab9b4be05da00bc8f0ed7c2319159ef415017813bc49a1a9  libzicomm.so
+probe 161155600
+libzicomm.so 179424
+   [1ms]  bundle  3 modules
+  [39ms] compile  /tmp/tmp.IiKyGSW7OV/p2/probe
+f530bd6f71ae98993c58b7410440ac01a841c810a98fc95224516442c8eb5d58  probe
+f154fc77adb5a262fb6dfb8c431f6bf7db77e28ac09a3ee3e4676b17358fb4ab  libzicomm.so
+probe 161155600
+libzicomm.so 179424
+/tmp/tmp.IiKyGSW7OV/p1/libzicomm.so /tmp/tmp.IiKyGSW7OV/p2/libzicomm.so differ: byte 157882, line 220
+debug-bearing objects differ
+b3988355a44e62d3efbf8a29e5891136caac620e91ce3da9e737cae8393af7a1  /tmp/tmp.IiKyGSW7OV/p1/libzicomm.so
+b3988355a44e62d3efbf8a29e5891136caac620e91ce3da9e737cae8393af7a1  /tmp/tmp.IiKyGSW7OV/p2/libzicomm.so
+error: Failed to open library "/tmp/tmp.IiKyGSW7OV/p1/missing.so": /tmp/tmp.IiKyGSW7OV/p1/missing.so: cannot open shared object file: No such file or directory
+ms [4.201082, 4.050935, 3.903044, 3.963048, 3.950084, 3.728601, 3.823153, 4.013872, 4.072892, 3.953358, 3.969226] median 3.963048
