@@ -103,3 +103,16 @@ if(!isMainThread){
  })))
  console.log("workspace, lifecycle, GC, sequence bounds, batch progress and workers passed")
 }
+
+if(isMainThread){
+ // Stream 2 already sent externally. Local ingress still expects zero.
+ using s=new Native(2)
+ s.send(2,p);s.sent()
+ const rows=new BigUint64Array([1n,0n,0n,0n,2n,0n,0n,0n,1n,0n,0n,0n])
+ const progress=new Uint32Array(4)
+ assert.equal(Native.run(s,3,3,1,p,new Uint8Array(0),rows,progress),6)
+ assert.deepEqual([...progress],[1,5,2,1])
+ assert.equal(rows[5],1n)
+ assert.throws(()=>s.send(1,p))
+ console.log("mid-batch sequence failure retained committed row")
+}
