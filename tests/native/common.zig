@@ -28,6 +28,8 @@ pub fn tcp() !Pair {
     const listener = c.socket(c.AF_INET, c.SOCK_STREAM | c.SOCK_CLOEXEC | c.SOCK_NONBLOCK, 0);
     if (listener < 0) return error.Socket;
     defer close(listener);
+    const window: c_int = 4096;
+    if (c.setsockopt(listener, c.SOL_SOCKET, c.SO_RCVBUF, &window, @sizeOf(c_int)) != 0) return error.SocketOption;
     var address: c.struct_sockaddr_in = std.mem.zeroes(c.struct_sockaddr_in);
     address.sin_family = c.AF_INET;
     address.sin_addr.s_addr = std.mem.nativeToBig(u32, 0x7f000001);
