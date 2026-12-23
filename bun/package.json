@@ -8,6 +8,26 @@
     "test": "bun tests/session.ts && bun tests/bridge.ts && bun tests/workers.ts && bun tests/disconnect.ts",
     "interop": "sh tests/interop.sh",
     "qualify": "sh tests/qualify.sh",
-    "bench": "sh benchmarks/run.sh"
+    "bench": "sh benchmarks/run.sh",
+    "package": "sh build.sh --pack"
+  },
+  "version": "1.0.0-rc.1",
+  "license": "UNLICENSED",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "engines": {
+    "bun": ">=1.5.0 <1.6.0"
+  },
+  "types": "./index.ts",
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "typescript": "5.9.3"
   }
 }

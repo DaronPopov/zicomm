@@ -289,3 +289,141 @@ export class Session {
     this.close()
   }
 }
+
+// Serialized client operations. Hold at most one unread callback and one commitment.
+export async function connect(hostname: string, port: number, capacity = 8) {
+  const session = new Session(capacity)
+  let input: Uint8Array = new Uint8Array(),
+    ended = false,
+    closed = false,
+    busy = false
+  let failure: Error | undefined, wake: (() => void) | undefined, drained: (() => void) | undefined
+  let socket: Bun.Socket | undefined
+  function close(error?: Error) {
+    if (closed) return
+    closed = true
+    failure = error ?? new Error("Connection closed")
+    if (error || busy) socket?.terminate()
+    else socket?.end()
+    wake?.()
+    drained?.()
+    session.close(!!error || busy || input.length > 0)
+    input = new Uint8Array()
+  }
+  function eof() {
+    ended = true
+    wake?.()
+    drained?.()
+  }
+  function checkOpen() {
+    if (failure) throw failure
+  }
+  try {
+    socket = await Bun.connect({
+      hostname,
+      port,
+      socket: {
+        data(s, b) {
+          if (closed) return
+          if (input.length || b.length > 1048576) {
+            close(Error("Receive limit exceeded"))
+            return
+          }
+          s.pause()
+          input = Uint8Array.from(b)
+          wake?.()
+        },
+        drain() {
+          drained?.()
+        },
+        error(_, e) {
+          close(e)
+        },
+        end: eof,
+        close: eof,
+      },
+    })
+    checkOpen()
+    socket.setNoDelay(true)
+  } catch (e) {
+    close(e as Error)
+    throw e
+  }
+  return {
+    open(id: number) {
+      checkOpen()
+      valid(!busy && !ended)
+      session.open(id)
+    },
+    async send(id: number, payload: Uint8Array) {
+      checkOpen()
+      valid(!busy && !ended)
+      busy = true
+      try {
+        const { wire, seq } = session.commit(id, payload)
+        let at = 0
+        while (at < wire.length) {
+          if (ended) throw Error("Peer closed during send")
+          const n = socket!.write(wire.subarray(at))
+          if (n < 0) throw Error("Socket write failed")
+          at += n
+          if (at < wire.length) {
+            await new Promise<void>((resolve) => {
+              drained = resolve
+            })
+            drained = undefined
+            checkOpen()
+          }
+        }
+        session.sent()
+        return seq
+      } catch (e) {
+        close(e as Error)
+        throw e
+      } finally {
+        busy = false
+      }
+    },
+    async recv() {
+      checkOpen()
+      valid(!busy)
+      busy = true
+      try {
+        for (;;) {
+          if (!input.length) {
+            if (ended) {
+              session.finish()
+              return null
+            }
+            await new Promise<void>((resolve) => {
+              wake = resolve
+              socket!.resume()
+            })
+            wake = undefined
+            checkOpen()
+            continue
+          }
+          const { used, pending } = session.feed(input.subarray(0, 65560))
+          valid(used > 0)
+          input = input.subarray(used)
+          if (pending) {
+            const frame = session.accept()
+            session.settle()
+            return frame
+          }
+        }
+      } catch (e) {
+        close(e as Error)
+        throw e
+      } finally {
+        busy = false
+      }
+    },
+    close() {
+      close()
+    },
+    [Symbol.dispose]() {
+      close()
+    },
+  }
+}

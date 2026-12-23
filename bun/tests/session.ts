@@ -1,4 +1,4 @@
-import { Session, Codec, encode, decode, version } from "../index"
+import { connect, Session, Codec, encode, decode, version } from "../index"
 import { transfer } from "../examples/tcp"
 import assert from "node:assert/strict"
 const golden = Buffer.from("5a434f4d00010200012345670123456789abcdef0000000300ff42", "hex")
@@ -56,4 +56,58 @@ for (const mode of ["sequence", "malformed", "pending", "committed"]) {
   }
   s.close(true)
   assert.throws(() => s.open(2))
+}
+
+{
+  const hostname = "127.0.0.1"
+  const server = Bun.listen({
+    hostname,
+    port: 0,
+    socket: {
+      data(s, b) {
+        assert.equal(s.write(b), b.length)
+      },
+    },
+  })
+  try {
+    using client = await connect(hostname, server.port, 2)
+    client.open(1)
+    client.open(2)
+    for (const n of [0, 3, 65536]) {
+      const bytes = new Uint8Array(n).fill(255)
+      for (const id of [1, 2]) await client.send(id, bytes)
+      for (const id of [1, 2]) {
+        const f = await client.recv()
+        assert.equal(f?.id, id)
+        assert.deepEqual(f?.payload, bytes)
+      }
+    }
+    const waiting = client.recv()
+    await assert.rejects(client.recv())
+    client.close()
+    await assert.rejects(waiting, /closed/)
+  } finally {
+    server.stop(true)
+  }
+  await assert.rejects(connect(hostname, server.port))
+}
+for (const truncate of [false, true]) {
+  const hostname = "127.0.0.1"
+  const server = Bun.listen({
+    hostname,
+    port: 0,
+    socket: {
+      open(s) {
+        s.end(truncate ? "ZCO" : "")
+      },
+      data() {},
+    },
+  })
+  try {
+    using client = await connect(hostname, server.port)
+    if (truncate) await assert.rejects(client.recv(), /status 7/)
+    else assert.equal(await client.recv(), null)
+  } finally {
+    server.stop(true)
+  }
 }

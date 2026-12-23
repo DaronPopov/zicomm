@@ -40,8 +40,16 @@ export class Native {
   #active = false
   constructor(count: number) {
     valid(Number.isInteger(count) && count > 0 && count <= 128)
-    z ??= loadBridge()
-    this.#h = z.create(count, ++life)
+    if (!z)
+      try {
+        z = loadBridge()
+      } catch (cause) {
+        throw Error(
+          "Cannot load zicomm-bun.so. Rebuild or reinstall the matching bridge and core in " + dir + "lib/",
+          { cause },
+        )
+      }
+    this.#h = z.create(count, ++life) as Pointer | null
     if (!this.#h) throw Error("init")
   }
   #live() {
@@ -219,7 +227,15 @@ export class Native {
     valid(words <= 512 && words >= count * 4)
     const buffers = [p, w, rows, progress].map((x) => backing.call(x))
     valid(buffers.every((x) => x instanceof ArrayBuffer && !x.detached) && new Set(buffers).size === 4)
-    z ??= loadBridge()
+    if (!z)
+      try {
+        z = loadBridge()
+      } catch (cause) {
+        throw Error(
+          "Cannot load zicomm-bun.so. Rebuild or reinstall the matching bridge and core in " + dir + "lib/",
+          { cause },
+        )
+      }
     return z.run_rows(
       s ? s.#live() : null,
       op,
