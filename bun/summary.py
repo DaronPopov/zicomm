@@ -1,6 +1,7 @@
+import sys
 import csv,statistics,collections
 groups=collections.defaultdict(list)
-for row in csv.DictReader(open('raw.csv')):
+for row in csv.DictReader(open(sys.argv[1] if len(sys.argv)>1 else 'raw.csv')):
     rt,work,size=list(row.values())[:3]
     n,elapsed,p50,p95,p99,cpu,rss,lag=[float(x or 'nan') for x in list(row.values())[3:]]
     groups[rt,work,size].append([1e9*n/elapsed,n*int(size)/elapsed,p50,p95,p99,cpu,rss,lag/1e6])
