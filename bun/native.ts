@@ -1,0 +1,154 @@
+import { dlopen, type Pointer } from "bun:ffi"
+import { check, valid, idOK, size, dir, backing, length } from "./abi"
+const P = "ptr",
+  U = "u32",
+  R = "i32"
+const fn = (...args: ("ptr" | "u32")[]) => ({ args, returns: R }) as const
+function loadBridge() {
+  return dlopen(dir + "lib/zicomm-bun.so", {
+    create: { args: [U, "u64"], returns: P },
+    release_host: fn(P, U),
+    stage: fn(P, U, P, U),
+    cancel_tx: fn(P),
+    commit_tx: fn(P, P),
+    send_one: fn(P, U, P, U, P),
+    export_tx: fn(P, P, U),
+    sent: fn(P),
+    ingest: fn(P, P, U, P),
+    admit: fn(P, P),
+    receive_one: fn(P, P, U, P),
+    forward_local: fn(P, P, U),
+    settled: fn(P),
+    read_rx: fn(P, P, U),
+    eof_rx: fn(P),
+    run_rows: fn(P, U, U, U, P, U, P, U, P, U, P),
+  }).symbols
+}
+let z: ReturnType<typeof loadBridge>
+
+let life = 0n
+export class Native {
+  #h: Pointer | null
+  #m = new BigUint64Array(6)
+  #seq = new BigUint64Array(1)
+  #active = false
+  constructor(count: number) {
+    valid(Number.isInteger(count) && count > 0 && count <= 128)
+    z ??= loadBridge()
+    this.#h = z.create(count, ++life)
+    if (!this.#h) throw Error("init")
+  }
+  #live() {
+    if (!this.#h) throw Error("disposed")
+    return this.#h
+  }
+  prepare(id: number, p: Uint8Array) {
+    idOK(id)
+    check(z.stage(this.#live(), id, p, size(p)))
+  }
+  cancel() {
+    check(z.cancel_tx(this.#live()))
+  }
+  commit() {
+    check(z.commit_tx(this.#live(), this.#seq))
+    return this.#seq[0]
+  }
+  send(id: number, p: Uint8Array) {
+    idOK(id)
+    check(z.send_one(this.#live(), id, p, size(p), this.#seq))
+    return this.#seq[0]
+  }
+  wire(b: Uint8Array) {
+    check(z.export_tx(this.#live(), b, size(b, 65560)))
+  }
+  sent() {
+    check(z.sent(this.#live()))
+  }
+  feed(b: Uint8Array, fused = true) {
+    check((fused ? z.receive_one : z.ingest)(this.#live(), b, size(b, 65560), this.#m))
+    this.#active = fused && this.#m[1] === 1n
+    return Number(this.#m[0])
+  }
+  local(fused: boolean) {
+    check(z.forward_local(this.#live(), this.#m, +fused))
+    this.#active = fused
+  }
+  accept() {
+    check(z.admit(this.#live(), this.#m))
+    this.#active = true
+  }
+  get active() {
+    return this.#active
+  }
+  get id() {
+    valid(this.#active)
+    return Number(this.#m[2])
+  }
+  get seq() {
+    valid(this.#active)
+    return this.#m[3]
+  }
+  get length() {
+    valid(this.#active)
+    return Number(this.#m[4])
+  }
+  get kind() {
+    valid(this.#active)
+    return Number(this.#m[5])
+  }
+  read(b: Uint8Array) {
+    check(z.read_rx(this.#live(), b, size(b)))
+  }
+  settle() {
+    check(z.settled(this.#live()))
+    this.#active = false
+  }
+  finish() {
+    check(z.eof_rx(this.#live()))
+  }
+  close(failed = false) {
+    const h = this.#h
+    if (h) {
+      this.#h = null
+      this.#active = false
+      check(z.release_host(h, +failed))
+    }
+  }
+  [Symbol.dispose]() {
+    this.close()
+  }
+  static run(
+    s: Native | null,
+    op: number,
+    count: number,
+    n: number,
+    p: Uint8Array,
+    w: Uint8Array,
+    rows: BigUint64Array,
+    progress: Uint32Array,
+  ) {
+    valid(Number.isInteger(op) && op >= 0 && op <= 3 && Number.isInteger(count) && count > 0 && count <= 128)
+    valid(Number.isInteger(n) && n >= 0 && n <= 65536)
+    const a = size(p, 128 * 65536),
+      b = size(w, 128 * 65560)
+    valid(rows instanceof BigUint64Array && progress instanceof Uint32Array && length.call(progress) === 4)
+    const words = length.call(rows)
+    valid(words <= 512 && words >= count * 4)
+    const buffers = [p, w, rows, progress].map((x) => backing.call(x))
+    valid(buffers.every((x) => x instanceof ArrayBuffer && !x.detached) && new Set(buffers).size === 4)
+    z ??= loadBridge()
+    return z.run_rows(
+      s ? s.#live() : null,
+      op,
+      count,
+      n,
+      a ? p : null,
+      a,
+      b ? w : null,
+      b,
+      rows,
+      words,
+      progress,
+    )
+  }
+}

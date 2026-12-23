@@ -3,6 +3,7 @@
 | Guide | What it covers |
 | --- | --- |
 | [Python](python.md) | uv installation, frame APIs, synchronous and asyncio networking, and mutual TLS. |
+| [Bun](bun.md) | TypeScript framing, native workspaces, loopback TCP and qualification. |
 | [C ABI](abi.md) | Native linking, storage, handles, status codes, and buffer lifetimes. |
 | [Architecture](architecture.md) | Ownership, sessions and streams, ingress and egress, and the adapter contract. |
 | [Security](security.md) | Host-attested TLS peer identity, ownership, and the authorization boundary. |

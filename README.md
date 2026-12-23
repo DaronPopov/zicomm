@@ -16,6 +16,7 @@ Use `--python 3.15` for conventional CPython. To install into an existing uv env
 Zicomm is a transport-independent binary communication library for applications and agents. It frames binary payloads, multiplexes logical streams over one ordered byte connection, and enforces independent sequence order in each direction of each stream. The Zig core uses bounded session and frame storage with explicit admission and settlement.
 
 - **Python** provides synchronous and asyncio connections using the same native engine. Use plaintext TCP with trusted loopback peers and mutually authenticated TLS 1.3 for authenticated connections.
+- **Bun** calls the native ABI from TypeScript with caller-owned buffers and bounded sessions. [Build and examples](docs/bun.md)
 - **Zig and C** expose the protocol core separately from transport I/O. Optional Zig adapters provide TCP, Unix-domain sockets, TLS, HTTP/2, WebSocket, and WSS.
 - **Streaming** uses frames with up to 64 KiB of payload. Send additional frames to transfer larger data incrementally.
 

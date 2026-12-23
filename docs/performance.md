@@ -122,3 +122,42 @@ python -B python/benchmarks/tls_network.py threads --secure --family mixed
 python -B python/benchmarks/tls_network.py threads --family mixed
 python -B python/benchmarks/tls_network.py asyncio --secure --pressure
 ```
+
+## Bun runtime
+
+From the [Bun package](bun.md), run `bun run bench`. Each run writes a new directory under `zig-out/`. The local, TCP, direct C, paired and worker matrices have five recorded samples after warmup. The Python comparison runs when the repository environment is present. Benchmark-only native probes live outside the shipped bridge.
+
+The historical desktop used an i7-11700, Ubuntu 26.04.1, Bun 1.5.0+9749a871a and Zig 0.16.0. The following medians describe the original experiments. Codec rows count an encode/decode pair. TCP rows count a request and response of equal wire length with one outstanding request. GB/s uses one logical application payload per operation.
+
+| Workload | 64 B ops/s | 64 KiB ops/s |
+|---|---:|---:|
+| Initial C ABI codec | 28,962,086 | 1,330,119 |
+| Initial TypeScript codec | 3,077,939 | 222,438 |
+| Initial Bun FFI codec | 1,156,809 | 199,959 |
+| Reusable Bun codec | 4,431,717 | 697,650 |
+| Initial raw Bun TCP | 147,704 | 34,683 |
+| Initial Bun session TCP | 102,504 | 15,700 |
+| Matched TypeScript framing TCP | 131,869 | 19,243 |
+| Matched native session TCP | 118,154 | 20,557 |
+
+The original no-op FFI call took about 5 ns warmed at 64 B. The allocating codec pair took 832 ns in the same probe. Buffer and metadata reuse gave a larger gain than fusing individual transitions. The lightweight TypeScript codec allocated its output. Small-message TCP still trailed that control. The matched 64 KiB comparison varied between runs, so it does not establish a general TCP advantage.
+
+For an in-memory exchange, preparation and ingress assembly each copy N bytes. Materializing the wire and payload adds N+24 and N bytes. Local native forwarding with a metadata consumer reduced eight crossings to four and four payload copies to two. TCP retains a third copy for the JS wire. These counts exclude socket internals and kernel copies. The fully materialized and metadata-only interfaces return different results.
+
+With eight streams and 16 ready 64-byte rows, the native batch achieved 8.48M frames/s against 2.71M for the TypeScript session reference. The reference won at batch size one. The oldest row waited 12.47 µs at median in a separate synthetic arrival test. Queue time is excluded from ready-batch processing latency. The benchmark's batch column denotes row count, TCP window or worker count. CPU covers the process and RSS is its cumulative high-water mark. A 1 ms timer measures event-loop delay.
+
+### Evidence and exact replay
+
+[Raw research archive](../research/bun.tar.xz) contains the original CSV samples and logs, including the independent replay. Extract outside the checkout. Historical reports, generated medians, copy instrumentation and original harnesses remain in Git at [B01](https://github.com/DaronPopov/zicomm/tree/bea473c0f328d93676dac624667d5f65fb7f5e39/bun) and [B02](https://github.com/DaronPopov/zicomm/tree/234aeed58c1bb03d005135aba6ac1171f9cd51a0/b02). The latter includes the unchanged earlier control. Use the pinned harness for historical labels and allocation behavior.
+
+From the repository root with uv, npm, GCC, Zig 0.16.0, GNU strip and strace available, the following reproduces both experiments in a detached worktree. The harness requires the specified Bun revision, a free-threaded Python 3.15 environment and available loopback test ports.
+
+```sh
+work=$(mktemp -d)
+git worktree add --detach "$work/source" 234aeed58c1bb03d005135aba6ac1171f9cd51a0
+npm install --prefix "$work/tool" @oven/bun-linux-x64@1.5.0
+export PATH="$work/tool/node_modules/@oven/bun-linux-x64/bin:$PATH"
+(cd "$work/source" && uv sync --python 3.15t && sh b02/run.sh)
+```
+
+Keep the output directory printed by the harness before removing the worktree. Exact rates depend on machine load, JIT and allocator state.

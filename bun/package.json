@@ -1,11 +1,13 @@
 {
-  "name": "zicomm-b01",
+  "name": "zicomm",
   "private": true,
   "type": "module",
   "exports": "./index.ts",
   "scripts": {
     "build": "sh build.sh",
-    "test": "bun check.ts && bun workers.ts",
-    "interop": "sh native.sh && \"$(realpath ..)/.venv/bin/python\" interop.py"
+    "test": "bun tests/session.ts && bun tests/bridge.ts && bun tests/workers.ts && bun tests/disconnect.ts",
+    "interop": "sh tests/interop.sh",
+    "qualify": "sh tests/qualify.sh",
+    "bench": "sh benchmarks/run.sh"
   }
 }

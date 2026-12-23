@@ -1,10 +1,10 @@
 # Architecture
 
 ```text
-Application → Python, C ABI, or Zig API → Protocol core → Host-driven transport
+Application → Bun, Python, C ABI, or Zig API → Protocol core → Host-driven transport
 ```
 
-The application supplies message semantics and execution policy. The Zig core owns framing, ordered admission and commitment, session lifecycle, and logical stream multiplexing. Python uses the versioned C ABI to reach that core. [C ABI](abi.md) · [Python integration](python.md)
+The application supplies message semantics and execution policy. The Zig core owns framing, ordered admission and commitment, session lifecycle, and logical stream multiplexing. Bun and Python use the versioned C ABI to reach that core. [C ABI](abi.md) · [Python integration](python.md)
 
 The transport owns connection progress and byte delivery. Applications can supply their own ordered byte carrier or use the existing adapters. Secure transports handle peer authentication, integrity, and encryption. [Native transports](native-transports.md)
 
@@ -15,6 +15,12 @@ The host controls execution and I/O. Each mutable resource has one semantic owne
 Keep the session, registry, coordinators, and frame workspaces live, stable, exclusive, and disjoint. Admit work within available capacity before retaining it. A borrowed read-only view stays valid until its owner confirms that all consumers released it. Frame settlement releases storage. Stream retirement requires terminal stream state and owner-confirmed settlement of external uses. Transport handoff and application completion are separate events.
 
 Outbound commit assigns canonical order within its stream. Inbound acceptance checks that order. Submission, preparation, and execution can occur at different times. The host emits whole frames in per-stream commit order and can interleave frames from independent streams. There is no global sequence.
+
+### Bun ownership
+
+Each [Bun session](bun.md) belongs to one serialized owner. Direct Session holds five aligned allocations for the session, two coordinators and scratch. The private Native bridge owns one host with inline scratch and three separately aligned backing regions. Workers create independent hosts. Neither path retains JS addresses across calls. A committed frame stays immutable until handoff or failure. Native forwarding borrows it only through synchronous feed. No native payload pointer escapes to application code.
+
+Use `using` or close in a finally block. GC cannot reclaim the native host. Close disposes outstanding obligations before coordinator release, retires streams, releases the session and frees backing. Call finish at clean EOF and close(true) on transport failure. Stop accessing pooled slots before release. The generation check rejects a stale release but cannot invalidate existing JS aliases. The libraries remain loaded for the process lifetime.
 
 ## Sessions
 
