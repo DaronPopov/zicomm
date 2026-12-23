@@ -4,7 +4,7 @@ cd "$(dirname "$0")"/..
 pack=false
 if [ "${1-}" = --pack ]; then
   pack=true
-  set -- -Dcpu=baseline
+  set -- -Dcpu=baseline -Dstrip=true
 fi
 (cd bun && python3 signatures.py | cmp - signatures.ts)
 cc -std=c11 -Iinclude -fsyntax-only bun/layout.c

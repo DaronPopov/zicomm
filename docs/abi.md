@@ -5,7 +5,7 @@ Zicomm ABI **1.1.0** exposes bounded frame encoding and decoding, session and st
 ## Installation and linking
 
 ```sh
-zig build native-library -Doptimize=ReleaseFast --prefix ./local
+zig build native-library -Doptimize=ReleaseFast -Dcpu=baseline -Dstrip=true --prefix ./local
 cc -std=c11 -I./local/include app.c ./local/lib/libzicomm.a -o app-static
 cc -std=c11 -I./local/include app.c -L./local/lib -lzicomm \
   -Wl,-rpath,"$PWD/local/lib" -o app-shared

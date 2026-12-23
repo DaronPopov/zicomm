@@ -106,7 +106,10 @@ for (const truncate of [false, true]) {
   try {
     using client = await connect(hostname, server.port)
     if (truncate) await assert.rejects(client.recv(), /status 7/)
-    else assert.equal(await client.recv(), null)
+    else {
+      assert.equal(await client.recv(), null)
+      assert.equal(await client.recv(), null)
+    }
   } finally {
     server.stop(true)
   }

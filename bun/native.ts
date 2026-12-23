@@ -9,26 +9,33 @@ const P = "ptr",
   R = "i32"
 const fn = (...args: ("ptr" | "u32")[]) => ({ args, returns: R }) as const
 function loadBridge() {
-  return dlopen(dir + "lib/zicomm-bun.so", {
-    pack_frames: fn(P, P, U, P, U, P, U, P),
-    consume_frames: fn(P, P, U, U, P),
-    create: { args: [U, "u64"], returns: P },
-    release_host: fn(P, U),
-    stage: fn(P, U, P, U),
-    cancel_tx: fn(P),
-    commit_tx: fn(P, P),
-    send_one: fn(P, U, P, U, P),
-    export_tx: fn(P, P, U),
-    sent: fn(P),
-    ingest: fn(P, P, U, P),
-    admit: fn(P, P),
-    receive_one: fn(P, P, U, P),
-    forward_local: fn(P, P, U),
-    settled: fn(P),
-    read_rx: fn(P, P, U),
-    eof_rx: fn(P),
-    run_rows: fn(P, U, U, U, P, U, P, U, P, U, P),
-  }).symbols
+  try {
+    return dlopen(dir + "lib/zicomm-bun.so", {
+      pack_frames: fn(P, P, U, P, U, P, U, P),
+      consume_frames: fn(P, P, U, U, P),
+      create: { args: [U, "u64"], returns: P },
+      release_host: fn(P, U),
+      stage: fn(P, U, P, U),
+      cancel_tx: fn(P),
+      commit_tx: fn(P, P),
+      send_one: fn(P, U, P, U, P),
+      export_tx: fn(P, P, U),
+      sent: fn(P),
+      ingest: fn(P, P, U, P),
+      admit: fn(P, P),
+      receive_one: fn(P, P, U, P),
+      forward_local: fn(P, P, U),
+      settled: fn(P),
+      read_rx: fn(P, P, U),
+      eof_rx: fn(P),
+      run_rows: fn(P, U, U, U, P, U, P, U, P, U, P),
+    }).symbols
+  } catch (cause) {
+    throw Error(
+      "Cannot load zicomm-bun.so. Rebuild or reinstall the matching bridge and core in " + dir + "lib/",
+      { cause },
+    )
+  }
 }
 let z: ReturnType<typeof loadBridge>
 
@@ -40,15 +47,7 @@ export class Native {
   #active = false
   constructor(count: number) {
     valid(Number.isInteger(count) && count > 0 && count <= 128)
-    if (!z)
-      try {
-        z = loadBridge()
-      } catch (cause) {
-        throw Error(
-          "Cannot load zicomm-bun.so. Rebuild or reinstall the matching bridge and core in " + dir + "lib/",
-          { cause },
-        )
-      }
+    z ??= loadBridge()
     this.#h = z.create(count, ++life) as Pointer | null
     if (!this.#h) throw Error("init")
   }
@@ -227,15 +226,7 @@ export class Native {
     valid(words <= 512 && words >= count * 4)
     const buffers = [p, w, rows, progress].map((x) => backing.call(x))
     valid(buffers.every((x) => x instanceof ArrayBuffer && !x.detached) && new Set(buffers).size === 4)
-    if (!z)
-      try {
-        z = loadBridge()
-      } catch (cause) {
-        throw Error(
-          "Cannot load zicomm-bun.so. Rebuild or reinstall the matching bridge and core in " + dir + "lib/",
-          { cause },
-        )
-      }
+    z ??= loadBridge()
     return z.run_rows(
       s ? s.#live() : null,
       op,

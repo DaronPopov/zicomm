@@ -295,6 +295,7 @@ export async function connect(hostname: string, port: number, capacity = 8) {
   const session = new Session(capacity)
   let input: Uint8Array = new Uint8Array(),
     ended = false,
+    finished = false,
     closed = false,
     busy = false
   let failure: Error | undefined, wake: (() => void) | undefined, drained: (() => void) | undefined
@@ -392,7 +393,8 @@ export async function connect(hostname: string, port: number, capacity = 8) {
         for (;;) {
           if (!input.length) {
             if (ended) {
-              session.finish()
+              if (!finished) session.finish()
+              finished = true
               return null
             }
             await new Promise<void>((resolve) => {

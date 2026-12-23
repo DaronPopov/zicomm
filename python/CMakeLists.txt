@@ -42,7 +42,7 @@ file(GLOB_RECURSE zig_sources CONFIGURE_DEPENDS "${zicomm_source}/src/*")
 add_custom_command(
     OUTPUT "${zicomm_archive}" "${zicomm_prefix}/include/zicomm/zicomm.h"
     COMMAND "${ZIG_EXECUTABLE}" build native-static
-            -Doptimize=ReleaseFast -Dcpu=baseline ${zig_target}
+            -Doptimize=ReleaseFast -Dcpu=baseline -Dstrip=true ${zig_target}
             "-Dnative=false" "-Dtls=false" "-Dhttp2=false" "-Dwebsocket=false"
             --prefix "${zicomm_prefix}"
             --cache-dir "${CMAKE_CURRENT_BINARY_DIR}/zig-cache"

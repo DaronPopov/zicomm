@@ -88,6 +88,7 @@ pub fn build(b: *std.Build) void {
         abi_options.addOption(bool, "websocket", websocket);
         const abi = b.createModule(.{
             .root_source_file = b.path("src/abi/native.zig"),
+            .strip = b.option(bool, "strip", "Omit debug data from C ABI artifacts"),
             .target = target,
             .optimize = optimize,
             .link_libc = true,
