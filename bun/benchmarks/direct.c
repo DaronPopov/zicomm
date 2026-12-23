@@ -78,6 +78,11 @@ int main(int argc, char **argv) {
             assert(h);
             OK(run_rows(h, 3, 128, 512, data, sizeof data, NULL, 0, rows, 512, status));
             assert(status[0] == 128);
+            uint32_t plan[] = {1, 0, 3, 2, 3, 3}, progress[12];
+            OK(pack_frames(h, data, 6, plan, 2, wire, 54, progress));
+            assert(progress[0] == 54 && progress[1] == 2);
+            OK(consume_frames(h, wire, 54, 2, progress));
+            assert(progress[0] == 54 && progress[1] == 2);
             OK(send_one(h, 1, data, 65536, meta));
             OK(export_tx(h, wire, sizeof wire));
             OK(receive_one(h, wire, 65560, meta));

@@ -15,8 +15,7 @@ export function schedule(n: number, rounds = 8) {
   }
   return ids
 }
-export function payload(id: number, r: number) {
-  const b = new Uint8Array(sizes[r % 8])
+export function payload(id: number, r: number, b = new Uint8Array(sizes[r % 8])) {
   for (let i = 0; i < b.length; i++) b[i] = (id * 31 + r + i) & 255
   return b
 }
@@ -26,11 +25,12 @@ export function transfer(server: boolean, port: number, n: number, fragment = fa
     const ids = schedule(n, rounds),
       host = { hostname: "127.0.0.1", port }
     let index = 0,
-      offset = 0,
+      pending = 0,
       short = 0,
       drains = 0,
-      done = false,
-      wire: Uint8Array | undefined
+      done = false
+    const arena = new Uint8Array(server ? 0 : 262144),
+      plan = new Uint32Array(48)
     let listener: { stop(): void } | undefined, sock: Bun.Socket | undefined
     const session = new Native(n)
 
@@ -54,27 +54,32 @@ export function transfer(server: boolean, port: number, n: number, fragment = fa
       if (done || server) return
       try {
         for (let budget = 64; budget-- && index < ids.length;) {
-          if (!wire) {
-            const id = ids[index],
-              r = Math.floor(index / n)
-            const bytes = payload(id, r)
-            wire = new Uint8Array(bytes.length + 24)
-            assert.equal(session.send(id, bytes), BigInt(r))
-            session.wire(wire)
+          if (!pending) {
+            let used = 0
+            while (pending < 16 && index + pending < ids.length) {
+              const i = index + pending,
+                id = ids[i],
+                r = Math.floor(i / n),
+                len = sizes[r % 8]
+              if (used + len + 24 * (pending + 1) > arena.length) break
+              payload(id, r, arena.subarray(used, used + len))
+              plan[3 * pending] = id
+              plan[3 * pending + 1] = used
+              plan[3 * pending + 2] = len
+              used += len
+              pending++
+            }
+            const result = session.queue(arena, plan, pending, used + 24 * pending)
+            for (let j = 0; j < pending; j++) assert.equal(result[2 + 2 * j], Math.floor((index + j) / n))
           }
-          const part = wire.subarray(offset, fragment ? offset + 997 : undefined)
-          const count = sock!.write(part)
-          if (count < 0) throw Error("write failed")
-          offset += count
-          if (count < part.length) {
+          const limit = fragment ? Math.min(session.queued, 997) : session.queued
+          if (session.write(sock!, limit) < limit) {
             short++
             return
           }
-          if (offset === wire.length) {
-            session.sent()
-            wire = undefined
-            offset = 0
-            index++
+          if (!session.queued) {
+            index += pending
+            pending = 0
           }
         }
         if (index < ids.length) setImmediate(pump)

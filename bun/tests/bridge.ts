@@ -172,3 +172,50 @@ console.log("workspace, lifecycle, GC, sequence bounds and batch progress passed
   s.finish()
   console.log("snapshot, bounds and suffix passed")
 }
+{
+  using tx = new Native(2),
+    rx = new Native(2)
+  const data = p.slice(),
+    plan = new Uint32Array([1, 0, 3, 2, 1, 2, 1, 0, 0])
+  const expected = new Uint8Array([
+    ...encode(1, 0n, p),
+    ...encode(2, 0n, p.subarray(1)),
+    ...encode(1, 1n, p.subarray(0, 0)),
+  ])
+  assert.throws(() => tx.queue(data, plan, 3, 76))
+  assert.deepEqual([...tx.queue(data, plan, 3, 77).slice(0, 8)], [77, 3, 0, 0, 0, 0, 1, 0])
+  data.fill(0)
+  const actual: number[] = []
+  for (const k of [0, -1, 29, 1, 47]) {
+    assert.throws(() => tx.send(1, p))
+    assert.throws(() => tx.queue(data, plan, 3, 77))
+    Bun.gc(true)
+    const write = () =>
+      tx.write({
+        write(b: Uint8Array) {
+          assert.throws(() => tx.close())
+          if (k > 0) actual.push(...b.subarray(0, k))
+          return k
+        },
+      } as Bun.Socket)
+    if (k < 0) assert.throws(write)
+    else assert.equal(write(), k)
+  }
+  assert.deepEqual(actual, [...expected])
+  assert.equal(rx.consume(expected.subarray(0, 5))[0], 5)
+  assert.equal(rx.consume(expected.subarray(5, 25))[1], 0)
+  assert.deepEqual([...rx.consume(expected.subarray(25), 1).slice(0, 7)], [2, 1, 1, 0, 0, 3, 2])
+  assert.equal(rx.consume(expected.subarray(27))[1], 2)
+  using bad = new Native(2)
+  assert.throws(() => bad.consume(new Uint8Array([...expected.slice(0, 27), ...expected.slice(0, 27)])))
+  assert.equal(bad.inbound[1], 1)
+  bad.close(true)
+  using held = new Native(1)
+  held.feed(expected.subarray(0, 27))
+  assert.throws(() => held.consume(expected))
+  Bun.gc(true)
+  const out = new Uint8Array(3)
+  held.read(out)
+  assert.deepEqual(out, p)
+  held.close(true)
+}

@@ -20,4 +20,8 @@ assert.equal(progress[0],1)
 assert.equal(progress[2],1)
 assert.equal(progress[3],1)
 assert.equal(status,15);assert.equal(progress[1],2)
+using tx=new Native(1)
+assert.throws(()=>tx.queue(new Uint8Array(0),new Uint32Array([1,0,0,1,0,0]),2,48),/15/)
+assert.deepEqual([...tx.outbound.slice(0,4)],[24,1,0xffffffff,0xffffffff])
+assert.throws(()=>tx.queue(new Uint8Array(0),new Uint32Array(3),1,24))
 '
