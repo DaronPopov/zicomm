@@ -18,6 +18,10 @@ Outbound commit assigns canonical order within its stream. Inbound acceptance ch
 
 ### Bun ownership
 
+For plain TCP, the [Bun queue](bun.md#bounded-tcp-exchange) takes ownership at local handoff. The bridge binds the egress coordinator to successive disjoint slices of one private array during a synchronous call. The queue reserves space before commitment. Native settlement transfers each immutable slice to that queue. The queue then owns the complete unsent suffix through short writes, including writes that end inside another header. It permits no replacement until the cursor reaches the end. Abandoning queued bytes fails the session. Neither transition confirms peer receipt.
+
+The synchronous metadata consumer copies scalar fields before settling each admission. Consumers needing payload bytes retain the ordinary single-frame admission until they finish reading. The benchmark pauses delivery before retaining a callback suffix, processes bounded slices on later turns and resumes only after draining that suffix.
+
 Each [Bun session](bun.md) belongs to one serialized owner. Direct Session holds five aligned allocations for the session, two coordinators and scratch. The private Native bridge owns one host with inline scratch and three separately aligned backing regions. Workers create independent hosts. Neither path retains JS addresses across calls. A committed frame stays immutable until handoff or failure. Native forwarding borrows it only through synchronous feed. No native payload pointer escapes to application code.
 
 Use `using` or close in a finally block. GC cannot reclaim the native host. Close disposes outstanding obligations before coordinator release, retires streams, releases the session and frees backing. Call finish at clean EOF and close(true) on transport failure. Stop accessing pooled slots before release. The generation check rejects a stale release but cannot invalidate existing JS aliases. The libraries remain loaded for the process lifetime.

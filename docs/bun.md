@@ -60,6 +60,14 @@ console.log(payload)
 
 This local example forwards a commitment into the same session's receive side. For TCP, use `wire(destination)`, track short writes and call `sent()` after handoff. On receive, preserve any unconsumed suffix. Inspect metadata or call `read` while `active`, then settle before the next feed. See [ownership](architecture.md#bun-ownership) and [batch descriptors](abi.md#bun-bridge).
 
+## Bounded TCP exchange
+
+Use `Native.queue(arena, plan, count, capacity)` for frames already available together. Each plan row contains a stream ID, byte offset and payload length. Reserve 24 header bytes per payload. The [example](../bun/examples/tcp.ts) caps each group at 16 frames and 256 KiB. There is no fill timer. Input bytes can be reused when the call returns. The queue grows on demand to at most 1 MiB per session.
+
+Use only a trusted plain Bun TCP socket with `session.write(socket)`. It returns the accepted byte count. Wait for `drain` after a short write and continue while `session.queued` is positive. This relies on [Bun TCP buffering rules](https://bun.com/docs/runtime/networking/tcp#buffering). A retaining writer, TLS wrapper or asynchronous sink needs its own lifetime contract. On disconnect or write error call `close(true)`. Never retry a committed prefix on a new connection without an application recovery policy.
+
+For metadata-only consumers, `session.consume(chunk, credit)` accepts up to 1 MiB and 1–128 frames. Grant only as much credit as the consumer can accept synchronously. It settles each admission before returning. Advance by word zero, process word one rows and preserve any suffix. Use `feed`, `read` and `settle` instead when payloads are needed. The [result arrays](abi.md#bun-bridge) are reused on the next corresponding call. Inspect `outbound` or `inbound` immediately on native failure. Copy any scalar results needed later.
+
 ## TCP and packaging
 
 Run the following in separate terminals from `bun/`, starting the client after the server prints `ready`.

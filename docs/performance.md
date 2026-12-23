@@ -142,7 +142,7 @@ The historical desktop used an i7-11700, Ubuntu 26.04.1, Bun 1.5.0+9749a871a and
 
 The original no-op FFI call took about 5 ns warmed at 64 B. The allocating codec pair took 832 ns in the same probe. Buffer and metadata reuse gave a larger gain than fusing individual transitions. The lightweight TypeScript codec allocated its output. Small-message TCP still trailed that control. The matched 64 KiB comparison varied between runs, so it does not establish a general TCP advantage.
 
-For an in-memory exchange, preparation and ingress assembly each copy N bytes. Materializing the wire and payload adds N+24 and N bytes. Local native forwarding with a metadata consumer reduced eight crossings to four and four payload copies to two. TCP retains a third copy for the JS wire. These counts exclude socket internals and kernel copies. The fully materialized and metadata-only interfaces return different results.
+For an in-memory exchange, preparation and ingress assembly each copy N bytes. Materializing the wire and payload adds N+24 and N bytes. Local native forwarding with a metadata consumer reduced eight crossings to four and four payload copies to two. The original TCP path retains a third copy for the JS wire. These counts exclude socket internals and kernel copies. The fully materialized and metadata-only interfaces return different results.
 
 With eight streams and 16 ready 64-byte rows, the native batch achieved 8.48M frames/s against 2.71M for the TypeScript session reference. The reference won at batch size one. The oldest row waited 12.47 µs at median in a separate synthetic arrival test. Queue time is excluded from ready-batch processing latency. The benchmark's batch column denotes row count, TCP window or worker count. CPU covers the process and RSS is its cumulative high-water mark. A 1 ms timer measures event-loop delay.
 
@@ -161,3 +161,66 @@ export PATH="$work/tool/node_modules/@oven/bun-linux-x64/bin:$PATH"
 ```
 
 Keep the output directory printed by the harness before removing the worktree. Exact rates depend on machine load, JIT and allocator state.
+
+### Bun TCP qualification
+
+The same i7-11700 desktop ran Bun 1.5.0+9749a871a on Linux 7.0.0-38. The [archive](../research/bun.tar.xz) stores samples under `transport/`. See `commands.log` for revisions, controls, profiling probes and replay settings. From the root, build first and repeat in reverse mode order in a fresh process.
+
+```sh
+sh bun/build.sh
+COUNT=512 WINDOW=1,2,4,8,16,32,64,128 MODES=raw,lite,reference,native,refdirect,pack \
+  bun bun/benchmarks/tcp.ts > zig-out/tcp.csv
+```
+
+Each matrix covers eight sizes and four stream counts. One warmup precedes five samples per cell. `batch` is the application window. Set `DEPTH` independently to cap frames per write and `BUDGET` to cap bytes (default 256 KiB). `RX` bounds frames per service slice, with a 1 MiB byte limit. `SLOW` adds receiver delay in milliseconds. `SESSIONS` runs independent pairs concurrently. `BYTES=-1` cycles the eight sizes. `STREAMS` selects registration count.
+
+Each completion follows a reply. The benchmark checks ordered stream, directional sequence, kind and length at both ends. The server replies from an equal-size zero payload. No consumer requests payload export. Raw TCP counts equal-length byte blocks. Raw, lightweight and original session controls write individually. The direct TypeScript reference and packed native path both encode into the outgoing queue. Each uses the same ready frames, byte limit, receiver credit and TCP_NODELAY. These are loopback metadata workloads. Interoperability tests separately check every payload byte.
+
+Divide N by elapsed seconds for exchanges/s. Double for frames/s. Multiply exchanges/s by payload bytes for logical bytes/s. CPU ns/exchange is elapsed_ns × cpu_pct / (100 × N). CPU and peak RSS include both endpoints and any concurrent sessions. Divide writes, callbacks and counted bridge crossings by 2N for per-frame costs. Divide write_bytes by writes for accepted bytes/write. Peak queue is one outgoing group, excluding kernel storage and retained receive chunks. Formation includes planning and encoding per frame. The 1 ms lag probe can miss submillisecond samples. Short tests need the longer controls.
+
+#### Baseline and ablation
+
+Five alternating executions gave 120,638 versus 119,456 sequential 64 B exchanges/s and 9.55M versus 9.37M local frames/s for pre-consolidation versus consolidated code. The ranges overlapped. The earlier 7% drop did not repeat consistently. Final reusable codec medians were 4.43M at 64 B and 731k at 64 KiB versus 4.51M and 728k in replay. Local batch 16 reached 9.41M. Individual 64 KiB codec runs varied from 601k to 753k.
+
+Instrumented median ns per completed sequential exchange, both directions combined. The write includes local acceptance. The gap from the last write to callback includes runtime and kernel progress. It cannot isolate dispatch alone. Timers add overhead and medians need not sum.
+
+| Payload | Submit | Prepare | Commit | Export | Write | Gap | Assemble | Admit | Result | Consumer | Settle | Total |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 B |104|199|147|201|4285|2810|743|123|394|51|171|9877|
+| 64 KiB |153|4382|205|3953|16542|23276|5211|209|459|87|236|55813|
+
+Sequential runs had two writes and two callbacks per reply with no shorts. At 64 KiB and window 128 the suffix path took 43 ns per exchange averaged over all exchanges. At 64 B and window 16, strace counted 3,072 versus 192 sendto calls over 1,536 exchanges including warmup. All process syscalls including startup fell from 4,345 to 1,362. The equally grouped TypeScript export path also used 192 sends. System tracing ran separately from timing.
+
+| Screen, eight streams, window 16 | 64 B exchanges/s | 64 KiB exchanges/s |
+|---|---:|---:|
+| Original |171,672|25,170|
+| Grouped direct output only |542,158|28,801|
+| Batched input only |183,934|25,676|
+| Both with wire export |913,848|28,199|
+| Both with direct placement |902,780|30,889|
+
+Direct placement helped large frames most. The trace counted 128 encodes, 128 payload equivalents assembled from receive fragments and zero wire exports for 128 frames at each size. The original also exported 128 whole frames. Normal application movement fell from 3N to 2N payload bytes per direction. Consumer reads, copying paused suffixes, Bun internals and kernel transfers are separate. Constructor probes count explicit arrays and views only. The C bridge allocates its host and three aligned regions once per endpoint.
+
+At window 128, depths 1 through 128 across five budgets yielded median 64 B rates of 0.19, 0.39, 0.69, 1.09, 1.61, 1.96, 2.46 and 2.80M/s. At depth 32, sending available rows reached 2.05M/s versus 1.62M adaptive and 0.20M immediate. Requested 5–100 µs waits cost about 2.11 ms combined at window one. Disabling TCP_NODELAY exposed 40 ms tails for individual pipelined writes. Use ready frames with no timer. The discarded policies remain at `bf7e2bf`.
+
+The existing native TCP adapter recorded 323,928 and 15,738 one-way frames/s at 64 B and 64 KiB. It checks bytes with different read sizes and two streams. Its rates cannot establish a comparative RTT advantage.
+
+#### Final comparisons
+
+Median completed exchanges/s in two independent matrices at `742f5f2`. Each cell shows forward then reversed mode order. Sequential rows use one stream and pipelined rows use eight.
+
+| Bytes, window | Original native | Lightweight TS | Direct session TS | Packed native |
+|---|---:|---:|---:|---:|
+| 64, 1 |121831 / 121516|133624 / 129695|125732 / 127703|122442 / 126667|
+| 65536, 1 |20154 / 20347|19710 / 19619|22520 / 22861|22302 / 22948|
+| 64, 16 |187898 / 193701|196119 / 202817|840572 / 791391|1239920 / 1234032|
+| 64, 128 |204220 / 204963|203919 / 217327|1518036 / 1182535|3062457 / 3341491|
+| 65536, 16 |25199 / 25392|21548 / 22204|27948 / 29056|28137 / 28780|
+
+Short cells can span only four windows. With 4,096 completions per sample at 64 B and window 128, packed native reached 2.521M and 2.534M versus direct session TS at 1.327M and 1.289M. Native p99 was 74 and 66 µs versus 116 and 112 µs. At window 16 the same runs reached 1.232M and 1.223M with 24 and 20 µs p99. At 64 KiB and window 16 the direct comparison was much closer, 29,473 / 28,933 versus 28,664 / 28,022. Larger windows increase completion latency. Sequential 64 B native p99 was 16.0 / 14.8 µs versus lightweight 12.1 / 14.6 µs. A universal latency improvement is unsupported.
+
+At 64 B and window 16 each direction accepted 1,408 bytes per write, with 16 frames per callback and 0.125 bridge calls per frame versus five originally. Across 128 traced frames, explicit Uint8Array constructions rose from six to eight including setup and Buffer views fell from 128 to eight. The two-session mixed-size test at window 16 reached a median 82k/s per native session versus 72k/s for direct TS.
+
+Limiting ingress to 16 frames with 128 outstanding requests over 2,621,440 measured 64 B exchanges held the outgoing group to 11,264 bytes. Process peak RSS grew from 55.6 MiB to 79.7 MiB halfway through and 80.3 MiB at the end. Maximum measured timer lag was 0.845 ms. The delayed consumer test exercised 816 native short writes and reached 9.63 ms timer lag and 121 MiB process peak across modes. These observations give no hard runtime memory or scheduling guarantee.
+
+The reproducible advantage is pipelined small-frame transport. Socket progress dominates short sequential work. Investigate native transport scheduling as a diagnostic next, keeping the same completion and ownership rules.

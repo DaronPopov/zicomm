@@ -85,6 +85,13 @@ The [private C bridge](../bun/bridge.c) links against the public ABI. Its helper
 
 The four Uint32Array progress words are completed prefix length, failure stage, committed count and admitted count. JS preflight throws before updating progress. Native success returns zero. Stage zero means no failed row. Stages 1–7 identify validation or preparation, commit, feed, send settlement, admission, metadata consumption or receive settlement, and decode. The completed count is the failing row's zero-based index for a row error. A failing row may already have committed. Never retry the entire batch blindly.
 
+The private transport helpers accept at most 128 frames and 1 MiB per call. They use native-endian Uint32Array words. These descriptors never go on the wire.
+
+* `pack_frames` takes a byte arena and triples of stream ID, offset and length. It validates all ranges and the total capacity before the first commit. Output starts with wire bytes and committed count, then low and high sequence words per commit. Each row uses ordinary egress preparation, commitment and handoff to a reserved queue region. The bridge restores its normal scratch before returning on the normal path.
+* `consume_frames` returns consumed bytes and settled count followed by ID, low and high sequence words, payload length and kind for each completed frame. Admission uses the same session as scalar ingress. A partial frame can advance bytes without advancing the count. A pending borrow excludes entry.
+
+Read progress even on a native error. The count identifies the completed prefix and the next row index on a sequence or admission failure. Preflight rejection commits nothing. Discard a failed session without replaying its prefix. Combine sequence words with `BigInt(lo) | (BigInt(hi) << 32n)` for exact values.
+
 ## Qualification
 
 `zig build abi-test` installs into the selected prefix and checks both symbol sets against the approved manifest. It compiles and runs the C11 and C++11 consumers against static and shared libraries. On Linux x86_64, a C11 consumer built with the 1.0 header and linked to the 1.0 ELF library also passed unchanged against the 1.1 library with the same major SONAME. The consumer checked the major version to permit additive updates. On Mach-O, the manifest excludes the two toolchain-generated image bookkeeping symbols. `zig build abi-bench -Doptimize=ReleaseFast` compares direct Zig calls and shared-library C ABI calls on equivalent workloads.
