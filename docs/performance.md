@@ -224,3 +224,25 @@ At 64 B and window 16 each direction accepted 1,408 bytes per write, with 16 fra
 Limiting ingress to 16 frames with 128 outstanding requests over 2,621,440 measured 64 B exchanges held the outgoing group to 11,264 bytes. Process peak RSS grew from 55.6 MiB to 79.7 MiB halfway through and 80.3 MiB at the end. Maximum measured timer lag was 0.845 ms. The delayed consumer test exercised 816 native short writes and reached 9.63 ms timer lag and 121 MiB process peak across modes. These observations give no hard runtime memory or scheduling guarantee.
 
 The reproducible advantage is pipelined small-frame transport. Socket progress dominates short sequential work. Investigate native transport scheduling as a diagnostic next, keeping the same completion and ownership rules.
+
+### Release candidate transport
+
+The private Linux x86-64 candidate keeps Bun socket scheduling. The same i7-11700 desktop ran Bun 1.5.0+9749a871a. Each cell below is a median of five 4,096-exchange samples after warmup. Single-request tests use one stream. Pipelined tests use eight. Both ends use TCP_NODELAY. The two release runs reverse the mode order. Rates measure application replies with metadata consumption and equal-sized zero-filled responses. The owned-payload `connect` client is outside this comparison.
+
+| Bytes, window | Fresh baseline | Worker diagnostic | Release runs | Direct TypeScript runs |
+|---|---:|---:|---:|---:|
+| 64, 1 |120,491|65,281|116,551 / 122,891|118,382 / 121,008|
+| 65,536, 1 |23,366|23,784|22,350 / 22,027|22,287 / 23,200|
+| 64, 16 |1,209,249|851,531|1,208,568 / 1,194,371|779,584 / 831,547|
+| 64, 128 |2,767,687|2,708,839|2,455,351 / 2,587,845|1,261,809 / 1,228,969|
+| 65,536, 16 |26,850|38,894|28,189 / 28,739|27,854 / 27,160|
+
+The existing native adapter alone reached 296,749 small and 15,012 large frames/s in its one-way byte-checking workload. The worker experiment at `6ae0078` used the same TCP adapter, one completion credit and one message back to Bun per window. The worker progressed both loopback endpoints in lockstep with a bounded readiness wait on stalled progress. No poll fallback was needed in the measured samples. It generated and validated payload lengths and sequence metadata locally. It split large windows into successive round trips capped at 256 KiB and reported completion of the whole window. This favors locality and changes completion timing. It does not establish the same benefit with remote peers or independent producers. Small sequential exchanges lost 46% and window 16 lost 30%. The diagnostic was removed. No worker transport or background polling ships.
+
+At 64 B and window 128, packed throughput was 1.95× and 2.11× direct TypeScript, 11% and 6% below the fresh native baseline. Native median / p95 / p99 completion times were 46.5 / 57.5 / 68.8 µs and 44.6 / 57.5 / 59.8 µs. CPU was about one core. Each sample used 64 socket writes, 64 callbacks and 128 FFI calls across 8,192 frames. The unchanged queue and assembler retain two application payload copies per direction before consumer export. Sequential p99 at 64 B ranged from 15.7 to 20.4 µs. No general sequential gain was demonstrated.
+
+With receive credit 16, 1,966,080 measured small exchanges held queued wire bytes to 11,264 per endpoint. Process peak RSS was 78.5 MiB and maximum measured lag was 1.06 ms. A separate delayed 64 KiB receiver exercised short writes and reached 9.86 ms lag. No hard real-time bound is implied.
+
+The [archive](../research/bun.tar.xz) contains the raw samples under `release/`. Use the command above with `BYTES=64,65536 STREAMS=1,8 WINDOW=1,16,128 COUNT=4096 MODES=pack,refdirect` and `ZICOMM_BUN_DIR="$PWD/dist/bun/"` after [packaging](bun.md#install-and-connect). See `rc1.csv` and `rc2.csv` for the release comparison. Earlier `final1.csv` and `final2.csv` are preliminary package measurements before stripping debug data.
+
+To check the difference from the baseline, five alternating runs compared host-targeted and portable builds using 16,384 completions per sample. At 64 B and window 128 the medians of run medians were 2.615M and 2.658M exchanges/s respectively. Their ranges overlapped (2.56–2.77M and 2.44–2.76M). The replay showed no consistent penalty attributable to CPU targeting.

@@ -57,3 +57,9 @@ zig build abi-test
 ```
 
 Use `native-test` to run only the selected native suites. Native tests use loopback or restricted temporary paths and generate ephemeral certificates. Use `-j1` so native benchmarks run serially. The core `bench` and `stress` commands measure in-memory workloads. See [native dependencies](native-transports.md) and [Python qualification](python.md#install-with-uv).
+
+## Private release checks
+
+Build from two clean source directories on Linux x86-64 with the same compiler versions. Set `SOURCE_DATE_EPOCH=1797984000` for the release replay. Use the [C ABI install command](abi.md#installation-and-linking), [Python source build](python.md#install-with-uv) and [Bun packaging command](bun.md#install-and-connect). Compare the static archive, shared object, dual-tag wheel, source distribution and Bun tarball byte-for-byte. Release builds strip native debug information to avoid embedding build paths. Keep development wheels with test hooks separate.
+
+Check the [README exchange](../README.md#exchange-two-messages) outside the checkout with each Python runtime and each Bun install form. Run the [standalone examples](../examples/README.md) against the packaged libraries. Test compiled Bun binaries with both shared objects present. Linux release checks use CPython 3.15.0, pip 26.3.1, Bun 1.5.0, TypeScript 5.9.3, Zig 0.16.0 and GCC 15.2. The release is private and subject to the [rights notice](../LICENSE).

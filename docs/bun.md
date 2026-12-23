@@ -2,6 +2,27 @@
 
 The [Bun package](../bun/) calls Zicomm ABI 1.1.0 in process through `bun:ffi`. Bun manages sockets and scheduling. Zig validates ZCOM v1 frames and owns sequencing, admission and settlement. Use the unguarded APIs with trusted inputs only. The loopback example provides no authentication.
 
+## Install and connect
+
+Install the authorized tarball as shown in the [quickstart](../README.md#install). From a source checkout, run the following from `bun/` to stage an installable directory and a tarball in the repository's `dist/`. Packaging uses the locked TypeScript compiler and Bun types to emit declarations. Consumers need no build tools.
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+bun run package
+```
+
+From another Bun project, run `bun add /absolute/path/to/dist/bun` or install the tarball. Both packages include the core and bridge in `lib/`. Use `import { connect } from "zicomm"`. See the [two-message exchange](../README.md#exchange-two-messages).
+
+| Client operation | Contract |
+|---|---|
+| `await connect(hostname, port, capacity = 8)` | Trusted plain TCP. One owner, 1–128 streams. Use `using` or close in a finally block. |
+| `open(id)` | Register a locally agreed increasing ID before traffic. No network negotiation. |
+| `await send(id, bytes)` | Send one DATA frame up to 64 KiB. Returns its bigint sequence after local handoff. |
+| `await recv()` | Return the next owned frame with id, seq, kind and payload across all streams. Clean EOF returns null. A truncated frame rejects. |
+| `close()` | Idempotent. Cancels an outstanding operation and releases the connection. |
+
+Serialize calls and agree on turn order. The client pauses on one unread socket callback (limit 1 MiB). Application timeouts should close the connection. A second concurrent operation rejects. Protocol and I/O errors during exchange terminate the connection. Send and receive both copy data for ownership. For pipelining or a server use the lower-level APIs and [socket example](../bun/examples/tcp.ts).
+
 ## Build and test
 
 The desktop configuration uses Linux x86-64, glibc, Bun 1.5.0+9749a871a, Zig 0.16.0, a C11 compiler and Python 3. From the repository root, prepare the [Python extension](python.md#install-with-uv) for cross-runtime checks.

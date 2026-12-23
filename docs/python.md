@@ -2,6 +2,10 @@
 
 The extension targets CPython 3.15 and Zicomm C ABI 1.1.0. One `abi3t` binary supports both 3.15 builds. It compiles under `Py_TARGET_ABI3T=0x030f0000` with opaque Python objects, uses Python's ABI check through the module slot, and declares `Py_MOD_GIL_NOT_USED`. On Linux, qualification checked all imported Python symbols against the CPython 3.15.0 Stable ABI manifest. Isolated subprocesses verified that the GIL stayed disabled on free-threaded CPython and enabled on conventional CPython. [CPython Stable ABI](https://docs.python.org/3.15/c-api/stable.html) · [Free-threaded extension guidance](https://docs.python.org/3.15/howto/free-threading-extensions.html) · [CPython 3.15.0 symbol manifest](https://github.com/python/cpython/blob/v3.15.0/Misc/stable_abi.toml)
 
+## Binary installation
+
+See the [quickstart](../README.md#install) for local uv and pip commands. The release wheel targets CPython 3.15 on Linux x86-64. It carries a Linux platform tag with no manylinux compatibility guarantee. For a pip source installation, run `python -m pip install ./zicomm-1.0.0rc1.tar.gz` in a clean 3.15 environment with the build tools below.
+
 ## Install with uv
 
 Run the source commands from the repository root, which is the Python project directory. Install Zig **0.16.0** on PATH and a native POSIX C11 toolchain first. uv uses an isolated PEP 517 build with scikit-build-core 1.1.2 and CMake 4.4.5. CMake invokes Zig's static core build automatically.
@@ -110,7 +114,7 @@ Both CPython 3.15.0 runtimes passed the networking suite on Linux. The GIL staye
 
 TLS uses CPython's standard-library `ssl` provider. The wheel adds no TLS library dependency of its own. The interpreter still needs a TLS 1.3-capable provider, such as the OpenSSL bundled with the qualified CPython builds. The OpenSSL 3.5 CLI is used only to generate ephemeral test certificates.
 
-Configure a role-specific context with `CERT_REQUIRED`, an explicitly loaded deployment CA, and minimum and maximum versions set to TLS 1.3. Clients require hostname verification through the certificate subject alternative name (SAN). Load the endpoint certificate and private key into each context. The server verifies a client certificate during the initial TLS handshake.
+The examples use a server certificate with DNS SAN `server.test` and a client certificate for `client.test`. Share the imports and context factory between the scripts and start the server first. Configure a role-specific context with `CERT_REQUIRED`, an explicitly loaded deployment CA, and minimum and maximum versions set to TLS 1.3. Clients require hostname verification through the certificate subject alternative name (SAN). Load the endpoint certificate and private key into each context. The server verifies a client certificate during the initial TLS handshake.
 
 ```python
 import socket
@@ -129,7 +133,8 @@ def tls_context(server, certificate, key, ca_file):
     return context
 
 client = tls_context(False, "client.pem", "client-key.pem", "ca.pem")
-with zicomm.connect_tls("agent.example.com", 9443, ssl_context=client) as conn:
+with zicomm.connect_tls("127.0.0.1", 9443, ssl_context=client,
+                        server_hostname="server.test") as conn:
     print(conn.peer_identity.fingerprint_sha256)
     stream = conn.open_stream()
     stream.send(b"hello")
@@ -176,7 +181,7 @@ with zicomm.connect_tls("127.0.0.1", 9443, ssl_context=client,
     reply = stream.recv()
 ```
 
-The client uses the actual connection's verified hostname and requires an exact ASCII DNS SAN match. Set `peer_dns_name="client.test"` on server adoption to match an expected name against the chain-verified client certificate. A server that omits this argument has no DNS attestation. IP, wildcard, and fingerprint identities do not produce SEC-01 DNS evidence. The legacy `peer_identity` certificate summary stays available. A known transport failure fences new guarded operations. An error that the socket has yet to report remains an I/O failure the host must handle.
+The client uses the actual connection's verified hostname and requires an exact ASCII DNS SAN match. Set `peer_dns_name="client.test"` on server adoption to match an expected name against the chain-verified client certificate. A server that omits this argument has no DNS attestation. IP, wildcard, and fingerprint identities do not produce verified DNS evidence. The legacy `peer_identity` certificate summary stays available. A known transport failure fences new guarded operations. An error that the socket has yet to report remains an I/O failure the host must handle.
 
 `Policy.authorize(evidence, operation)` returns an `AuthorizationDecision` containing the revision and denial reason. `AuthorizationError.status` compares with `Denial` values. The connection helpers explicitly cancel unpublished preparation on send denial. Receive denial leaves the frame pending. Publish a different policy and retry only if the connection and stream remain valid, or use `connection.abandon_pending()` to abandon the frame and close the carrier.
 
@@ -184,4 +189,4 @@ For custom trusted scheduling, initialize coordinators with `Session.start_frame
 
 The wheel uses standard-library TCP and TLS for sync and async connections. `transport_capabilities` reports native build flags. Optional Zig TCP and Unix, OpenSSL TLS, HTTP/2, WS and WSS adapters have separate construction and ownership APIs and are outside this bridge. The native memory carrier remains an internal fixture.
 
-BRIDGE-01 qualified installed wheels on Ubuntu 26.04.1 LTS x86_64 with Zig 0.16.0, GCC 15.2.0, uv 0.13.1, CPython 3.15.0 and 3.15.0 free-threaded, and bundled OpenSSL 3.5.9. The dual-tag wheel built from the source distribution and passed 44 public tests on each runtime. Its developer variant passed all 46 tests, including the two private lifecycle probes. The conventional-only wheel also passed all 44 public tests on CPython 3.15.0. The GIL stayed disabled on the free-threaded build. Native macOS and Windows execution were outside this qualification.
+Earlier tests qualified installed wheels on Ubuntu 26.04.1 LTS x86_64 with Zig 0.16.0, GCC 15.2.0, uv 0.13.1, CPython 3.15.0 and 3.15.0 free-threaded, and bundled OpenSSL 3.5.9. The dual-tag wheel built from the source distribution and passed 44 public tests on each runtime. Its developer variant passed all 46 tests, including the two private lifecycle probes. The conventional-only wheel also passed all 44 public tests on CPython 3.15.0. The GIL stayed disabled on the free-threaded build. Native macOS and Windows execution were outside this qualification.
