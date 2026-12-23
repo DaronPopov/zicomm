@@ -5,7 +5,7 @@ def summary(paths, out):
     groups = collections.defaultdict(list)
     for path in paths:
         for row in csv.DictReader(open(path + ".csv")):
-            mode, n, m, b, r, N, dt, p, q, z, cpu, rss, lag, form = row.values()
+            mode, n, m, b, r, N, dt, p, q, z, cpu, rss, lag, form = list(row.values())[:14]
             rate = 1e9 * int(N) / float(dt)
             groups[mode, n, m, b].append(
                 [

@@ -1,160 +1,174 @@
-import { Native, Session } from "../index"
-import { Reference } from "./reference"
-import { tsEncode, tsDecode } from "./framing"
-import { now, emit, sizes, streams, header } from "./measure"
+import {Native,Session} from "../index"
+import {Reference} from "./reference"
+import {tsEncode,tsDecode} from "./framing"
+import {now,emit,sizes,streams,header} from "./measure"
 
-async function test(mode: string, n: number, m: number, window: number) {
-  const N = n >= 16384 ? 256 : 768
-  const p = new Uint8Array(n),
-    stride = n + 24,
-    times = new Float64Array(N)
-  const starts = new Float64Array(window)
-  let start = 0,
-    cpu = process.cpuUsage(),
-    last = now(),
-    lag = 0,
-    trial = -1,
-    finished = false
-  const tick = setInterval(() => {
-    const t = now()
-    lag = Math.max(lag, t - last - 1e6)
-    last = t
-  }, 1)
-  const { promise, resolve, reject } = Promise.withResolvers<void>()
-  const timer = setTimeout(() => reject(Error("timeout")), 20000)
-  let closed = 0
-  const a=new Float64Array(16),lastWrite=[0,0]
-  function endpoint(client: boolean) {
-    const owned = mode === "owned" ? new Session(m) : null
-    const ref = mode === "reference" ? new Reference(m) : null
-    const native = mode === "native" ? new Native(m) : null
-    const s = native ?? ref
-    const keys = Array.from({ length: m }, (_, i) => {
-      owned?.open(i + 1)
-      return ref?.open(i + 1)
-    })
-    const tx = new Uint8Array(stride),
-      rx = new Uint8Array(stride)
-    let sent = 0,
-      received = 0,
-      offset = 0,
-      used = 0,
-      wire: Uint8Array | null = null
-    let held = false
-    function pump(sock: Bun.Socket) {
-      if (held || finished) return
-      while (sent < (client ? Math.min(received + window, (trial + 2) * N) : received)) {
-        if (!wire) {
-          let t=now();const id = (sent % m) + 1,
-            seq = BigInt(Math.floor(sent / m))
-          if (client) {
-            if (sent % N === 0) {
-              cpu = process.cpuUsage()
-              start = last = now()
-              lag = 0
-            }
-            starts[sent % window] = now()
-          }
-          if (owned) wire = owned.commit(id, p).wire
-          else if (s) {
-            a[0]+=now()-t;t=now()
-            native!.prepare(id,p);a[1]+=now()-t;t=now()
-            const assigned=native!.commit();a[2]+=now()-t;t=now()
-            if (assigned !== seq) throw Error("send order")
-            s.wire(tx);a[3]+=now()-t
-            wire = tx
-          } else wire = mode === "lite" ? tsEncode(id, seq, p) : tx
-        }
-        let t=now()
-        const suffix=offset?wire.subarray(offset):wire
-        if(offset)a[5]+=now()-t
-        t=now();const k=sock.write(suffix)
-        const end=now();lastWrite[+client]=end;a[4]+=end-t;a[12]++
-        if (k < 0) throw Error("write")
-        offset += k
-        if (offset < stride) {
-          a[13]++;held = true
-          return
-        }
-        owned?.sent()
-        t=now();s?.sent();a[11]+=now()-t
-        sent++
-        wire = null
-        offset = 0
+const opts=process.env
+const trials=Number(opts.TRIALS||5)
+const modes=["raw","lite","owned","reference","native","pack"]
+const extra="depth,budget,delay_us,nodelay,writes,write_bytes,short,callbacks,max_frames,max_bytes,peak_queue,calls,rx_calls,wait_ns,deferrals,end_ns"
+async function test(mode:string,n:number,m:number,window:number,depth=window,budget=262144,delay=0,nd=true){
+ const N=Number(opts.COUNT||(n>=16384||n<0?384:1536))
+ const policy=opts.POLICY||"ready", slow=Number(opts.SLOW||0)
+ const cap=Number(opts.RX||128)
+ const max=n<0?65536:n,arena=new Uint8Array(max)
+ const payloads=n<0?sizes.map(len=>arena.subarray(0,len)):[arena]
+ const payload=(i:number)=>payloads[i%payloads.length]
+ const times=new Float64Array(N),starts=new Float64Array(window)
+ let start=0,cpu=process.cpuUsage(),last=now(),lag=0,trial=-1,finished=false,closed=0
+ let writes=0,bytes=0,short=0,callbacks=0,maxFrames=0,maxBytes=0,peak=0,calls=0,rxCalls=0,formation=0,wait=0,defers=0
+ const tick=setInterval(()=>{const t=now();lag=Math.max(lag,t-last-1e6);last=t},1)
+ const {promise,resolve,reject}=Promise.withResolvers<void>()
+ const timer=setTimeout(()=>reject(Error("timeout")),30000)
+ function endpoint(client:boolean){
+  const packed=["pack","copy","tx"].includes(mode),batched=["pack","copy","rx"].includes(mode)
+  const ref=mode==="reference"||mode==="refpack"?new Reference(m):null
+  const owned=mode==="owned"?new Session(m):null
+  const native=packed||batched||mode==="native"?new Native(m):null
+  const keys=Array.from({length:m},(_,i)=>{owned?.open(i+1);return ref?.open(i+1)})
+  const plan=new Uint32Array(384)
+  const tx=new Uint8Array(mode==="refpack"?budget:max+24),rx=new Uint8Array(max+24)
+  let sent=0,received=0,used=0,offset=0,pending=0,total=0,wire=tx,held=false,scheduled=false
+  function pump(sock:Bun.Socket,force=false){
+   if(held||finished||scheduled)return
+   const end=client?Math.min(received+window,(trial+2)*N):received
+   while(sent<end){
+    if(!pending){
+     const t=now()
+     if(client&&sent%N===0){start=last=t;lag=0;cpu=process.cpuUsage()}
+     const available=end-sent
+     let limit=packed||mode==="refpack"?depth:1
+     if(policy==="immediate")limit=1
+     if(policy==="adaptive")limit=available<4?1:Math.min(limit,32)
+     if(!force && delay && available<limit && (policy==="fixed"||available>1)){
+      scheduled=true
+      if(client)for(let j=sent;j<end;j++)starts[j%window]=t
+      setTimeout(()=>{scheduled=false;wait+=now()-t;pump(sock,true)},delay/1000)
+      return
+     }
+     total=0
+     while(pending<limit&&sent+pending<end){
+      const i=sent+pending,len=payload(i).length
+      if(total+len+24>budget)break
+      if(client&&(!force||!starts[i%window]))starts[i%window]=t
+      plan[3*pending]=i%m+1;plan[3*pending+2]=len
+      total+=len+24;pending++
+     }
+     if(!pending)throw Error("budget smaller than frame")
+     if(packed){
+      const result=native!.queue(arena,plan,pending,total,mode==="copy");calls++
+      if(result[1]!==pending||result[0]!==total)throw Error("progress")
+      for(let i=0;i<pending;i++)if(result[2+i*2]!==Math.floor((sent+i)/m)||result[3+i*2])throw Error("send order")
+     }else{
+      let at=0
+      for(let j=0;j<pending;j++){
+       const i=sent+j,id=i%m+1,p=payload(i),seq=BigInt(Math.floor(i/m))
+       if(owned){
+        const frame=owned.commit(id,p);if(frame.seq!==seq)throw Error("commit")
+        wire=frame.wire;calls+=3
+       }else if(native){
+        if(native.send(id,p)!==seq)throw Error("send")
+        native.wire(tx);calls+=2
+       }else if(ref){
+        if(ref.send(keys[id-1]!,p)!==seq)throw Error("send")
+        ref.wire(tx.subarray(at,at+p.length+24));if(mode==="refpack")ref.sent()
+       }else if(mode==="lite")wire=tsEncode(id,seq,p)
+       at+=p.length+24
       }
+     }
+     peak=Math.max(peak,total)
+     formation+=now()-t
     }
-    return {
-      open(sock: Bun.Socket) {
-        if (client) pump(sock)
-      },
-      drain(sock: Bun.Socket) {
-        held = false
-        pump(sock)
-      },
-      error(_: Bun.Socket, e: Error) {
-        reject(e)
-      },
-      close() {
-        s?.close()
-        owned?.close()
-        if (!finished) reject(Error("early close"))
-        if (++closed === 2) resolve()
-      },
-      data(sock: Bun.Socket, b: Buffer) {
-        if(lastWrite[+!client]){a[6]+=now()-lastWrite[+!client];lastWrite[+!client]=0}
-        a[14]++
-        while (b.length) {
-          const id = (received % m) + 1,
-            seq = BigInt(Math.floor(received / m))
-          const k = Math.min(stride - used, b.length)
-          const part = k === b.length ? b : b.subarray(0, k)
-          if (s) {
-            const t=now(),used=s.feed(part,false);a[7]+=now()-t;a[15]++;if (used !== k) throw Error("cursor")
-          } else if (owned) {
-            if (owned.feed(part).used !== k) throw Error("cursor")
-          } else if (mode === "lite") rx.set(part, used)
-          used += k
-          b = b.subarray(k)
-          if (used < stride) continue
-          used = 0
-          if (s) {
-            let t=now();native!.accept();a[8]+=now()-t;t=now()
-            const item={id:s.id,seq:s.seq,length:s.length,kind:s.kind};a[9]+=now()-t;t=now()
-            if (item.id !== id || item.seq !== seq || item.length !== n || item.kind !== 2) throw Error("metadata")
-            a[10]+=now()-t;t=now();s.settle();a[11]+=now()-t
-          } else if (owned || mode === "lite") {
-            const f = owned ? owned.accept() : tsDecode(rx)
-            if (f.id !== id || f.seq !== seq || f.payload.length !== n || f.kind !== 2)
-              throw Error("metadata")
-            owned?.settle()
-          }
-          if (client) times[received % N] = now() - starts[received % window]
-          received++
-          if (client && received % N === 0) {
-            const dt = now() - start,
-              u = process.cpuUsage(cpu)
-            if(trial>=0)console.log([n,window,trial,N,dt,...a].join(","));a.fill(0)
-            if (++trial === 5) {
-              finished = true
-              sock.end()
-              return
-            }
-          }
-        }
-        pump(sock)
-      },
+    const k=packed?native!.write(sock):sock.write(offset||total!==wire.length?wire.subarray(offset,total):wire)
+    if(k<0)throw Error("write")
+    writes++;bytes+=k;offset+=k
+    if(offset<total){short++;held=true;return}
+    if(!packed){
+     if(owned||native){(owned??native)!.sent();calls++}
+     if(mode==="reference")ref!.sent()
     }
+    sent+=pending;pending=offset=0
+   }
   }
-  const hostname = "127.0.0.1"
-  const server = Bun.listen({ hostname, port: 0, socket: endpoint(false) })
-  try {
-    await Bun.connect({ hostname, port: server.port, socket: endpoint(true) })
-    await promise
-  } finally {
-    server.stop(true)
-    clearTimeout(timer)
-    clearInterval(tick)
+  function complete(){
+   if(client){times[received%N]=now()-starts[received%window];starts[received%window]=0}
+   received++
   }
+  function processData(sock:Bun.Socket,b:Uint8Array,paused=false){
+   if(finished)return
+   const before=received
+   let pos=0
+   while(pos<b.length&&received-before<cap&&pos<1048576){
+    if(batched){
+     const r=native!.consume(b.subarray(pos,Math.min(b.length,1048576)),cap-(received-before))
+     calls++;rxCalls++
+     if(!r[0])throw Error("no progress")
+     pos+=r[0]
+     for(let j=0;j<r[1];j++){
+      const i=2+5*j
+      if(r[i]!==received%m+1||r[i+1]!==Math.floor(received/m)||r[i+2]||r[i+3]!==payload(received).length||r[i+4]!==2)throw Error("correlation")
+      complete()
+     }
+    }else{
+     const stride=payload(received).length+24
+     const k=Math.min(stride-used,b.length-pos,1048576-pos)
+     const part=!pos&&k===b.length?b:b.subarray(pos,pos+k)
+     const s=native??ref
+     if(s){if(s.feed(part)!==k)throw Error("cursor");if(native){calls++;rxCalls++}}
+     else if(owned){if(owned.feed(part).used!==k)throw Error("cursor");calls++;rxCalls++}
+     else if(mode==="lite")rx.set(part,used)
+     pos+=k;used+=k
+     if(used<stride)continue
+     used=0
+     if(mode!=="raw"){
+      const f=s??(owned?owned.accept():tsDecode(rx.subarray(0,stride)))
+      if(f.id!==received%m+1||f.seq!==BigInt(Math.floor(received/m))||f.kind!==2||
+         ("length" in f?f.length:f.payload.length)!==stride-24)throw Error("correlation")
+      s?.settle();owned?.settle()
+      if(native)calls++
+      if(owned)calls+=stride===24?2:3
+     }
+     complete()
+    }
+   }
+   maxFrames=Math.max(maxFrames,received-before);maxBytes=Math.max(maxBytes,pos)
+   if(client&&received%N===0&&received>before){
+    const end=now(),dt=end-start,u=process.cpuUsage(cpu)
+    if(trial>=0)emit("tcp-"+mode,n,m,window,trial,N,dt,times,u,lag,formation/(2*N),
+      [depth,budget,delay,+nd,writes,bytes,short,callbacks,maxFrames,maxBytes,peak,calls,rxCalls,wait,defers,end])
+    writes=bytes=short=callbacks=maxFrames=maxBytes=peak=calls=rxCalls=formation=wait=defers=0
+    if(++trial===trials){finished=true;sock.end();return}
+   }
+   pump(sock)
+   if(pos<b.length){
+    defers++
+    if(!paused)sock.pause()
+    const rest=paused?b.subarray(pos):Uint8Array.from(b.subarray(pos))
+    setImmediate(()=>processData(sock,rest,true))
+   }else if(paused&&!finished)sock.resume()
+  }
+  return {
+   open(sock:Bun.Socket){sock.setNoDelay(nd);if(client)pump(sock)},
+   drain(sock:Bun.Socket){held=false;pump(sock)},
+   error(_:Bun.Socket,e:Error){reject(e)},
+   close(){native?.close(!finished);owned?.close(!finished);ref?.close();if(!finished)reject(Error("early close"));if(++closed===2)resolve()},
+   data(sock:Bun.Socket,b:Buffer){
+    callbacks++
+    if(!client&&slow){
+     sock.pause();const retained=Uint8Array.from(b)
+     setTimeout(()=>processData(sock,retained,true),slow)
+    }else processData(sock,b)
+   }
+  }
+ }
+ const hostname="127.0.0.1"
+ const server=Bun.listen({hostname,port:0,socket:endpoint(false)})
+ try{await Bun.connect({hostname,port:server.port,socket:endpoint(true)});await promise}
+ finally{server.stop(true);clearTimeout(timer);clearInterval(tick)}
 }
-console.log("n,window,trial,N,ns,submission,prepare,commit,wire,write,shortSuffix,dispatch,feed,admit,result,consumer,settle,writes,short,callbacks,feeds")
-for(const n of [64,65536]) for(const w of [1,128]) await test("native",n,8,w)
+console.log(header+","+extra)
+const list=(k:string,fallback:number[])=>opts[k]?.split(",").map(Number)??fallback
+for(const n of list("BYTES",sizes))for(const m of list("STREAMS",streams))
+ for(const w of list("WINDOW",[1,16]))for(const d of list("DEPTH",[Math.min(w,128)]))
+ for(const budget of list("BUDGET",[262144]))for(const delay of list("DELAY",[0]))
+ for(const mode of opts.MODES?.split(",")??modes)await test(mode,n,m,w,d,budget,delay,opts.NODELAY!=="0")

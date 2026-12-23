@@ -111,6 +111,7 @@ export function emit(
   cpu: NodeJS.CpuUsage,
   lag: number,
   form = 0,
+  extra: number[] = [],
 ) {
   times.sort()
   const q = (x: number) => times[Math.floor(x * times.length)]
@@ -130,6 +131,7 @@ export function emit(
       process.resourceUsage().maxRSS,
       lag,
       form,
+      ...extra,
     ].join(","),
   )
 }

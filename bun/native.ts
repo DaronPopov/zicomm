@@ -6,6 +6,8 @@ const P = "ptr",
 const fn = (...args: ("ptr" | "u32")[]) => ({ args, returns: R }) as const
 function loadBridge() {
   return dlopen(dir + "lib/zicomm-bun.so", {
+    pack_frames: fn(P,P,U,P,U,P,U,P,U),
+    consume_frames: fn(P,P,U,U,P),
     create: { args: [U, "u64"], returns: P },
     release_host: fn(P, U),
     stage: fn(P, U, P, U),
@@ -42,7 +44,51 @@ export class Native {
     if (!this.#h) throw Error("disposed")
     return this.#h
   }
+  #slab = new Uint8Array(0)
+  #cursor = 0
+  #end = 0
+  #writing = false
+  #tx = new Uint32Array(258)
+  #rx = new Uint32Array(642)
+  get queued(){ return this.#end-this.#cursor }
+  get outbound(){ return this.#tx }
+  get inbound(){ return this.#rx }
+
+  // plan triples are stream ID, payload offset, payload length.
+  queue(data: Uint8Array, plan: Uint32Array, count: number, bytes: number, copy=false){
+    valid(!this.queued && !this.#writing && Number.isInteger(count) && count>=1 && count<=128)
+    valid(Number.isInteger(bytes) && bytes>=24 && bytes<=1048576)
+    valid(plan instanceof Uint32Array && length.call(plan)>=count*3 && backing.call(plan) instanceof ArrayBuffer)
+    valid(backing.call(plan)!==this.#tx.buffer && backing.call(data)!==this.#tx.buffer)
+    const n=size(data,1048576)
+    if(this.#slab.length<bytes)this.#slab=new Uint8Array(bytes)
+    const code=z.pack_frames(this.#live(),n?data:null,n,plan,count,this.#slab,bytes,this.#tx,+copy)
+    this.#cursor=0
+    this.#end=this.#tx[0]
+    check(code)
+    return this.#tx
+  }
+
+  write(socket: Pick<Bun.Socket,"write">){
+    this.#live()
+    valid(this.queued>0&&!this.#writing)
+    this.#writing=true
+    try {
+      const bytes=socket.write(this.#slab.subarray(this.#cursor,this.#end))
+      valid(Number.isInteger(bytes)&&bytes>=0&&bytes<=this.queued)
+      this.#cursor+=bytes
+      return bytes
+    } finally {this.#writing=false}
+  }
+
+  consume(input:Uint8Array, limit=128){
+    valid(Number.isInteger(limit)&&limit>=1&&limit<=128&&backing.call(input)!==this.#rx.buffer)
+    const n=size(input,1048576)
+    check(z.consume_frames(this.#live(),n?input:null,n,limit,this.#rx))
+    return this.#rx
+  }
   prepare(id: number, p: Uint8Array) {
+    valid(!this.queued)
     idOK(id)
     check(z.stage(this.#live(), id, p, size(p)))
   }
@@ -54,6 +100,7 @@ export class Native {
     return this.#seq[0]
   }
   send(id: number, p: Uint8Array) {
+    valid(!this.queued)
     idOK(id)
     check(z.send_one(this.#live(), id, p, size(p), this.#seq))
     return this.#seq[0]
@@ -107,6 +154,9 @@ export class Native {
     check(z.eof_rx(this.#live()))
   }
   close(failed = false) {
+    valid(!this.#writing)
+    failed ||= this.queued>0
+    this.#end=this.#cursor=0
     const h = this.#h
     if (h) {
       this.#h = null
@@ -129,6 +179,7 @@ export class Native {
   ) {
     valid(Number.isInteger(op) && op >= 0 && op <= 3 && Number.isInteger(count) && count > 0 && count <= 128)
     valid(Number.isInteger(n) && n >= 0 && n <= 65536)
+    if(s&&op===3)valid(!s.queued)
     const a = size(p, 128 * 65536),
       b = size(w, 128 * 65560)
     valid(rows instanceof BigUint64Array && progress instanceof Uint32Array && length.call(progress) === 4)

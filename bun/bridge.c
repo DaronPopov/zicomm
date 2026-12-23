@@ -249,3 +249,73 @@ int run_rows(host *h, unsigned op, unsigned count, unsigned n, const unsigned ch
     progress[1] = 0;
     return 0;
 }
+
+// Each row describes a slice of a caller payload arena: id, offset, length.
+// The reserved JS transport slab owns each complete frame before egress settles.
+// No JS address remains bound when this call returns.
+int pack_frames(host *h, const unsigned char *data, unsigned size, const uint32_t *plan, unsigned count,
+                unsigned char *slab, unsigned capacity, uint32_t *result, unsigned copy) {
+    result[0] = result[1] = 0;
+    CHECK(!h->prepared && !h->sending && !h->failed && count && count <= 128 && capacity <= 1048576);
+    unsigned total = 0;
+    for (unsigned i = 0; i < count; i++) {
+        unsigned id = plan[3*i], offset = plan[3*i+1], len = plan[3*i+2];
+        CHECK(id && id <= h->count && offset <= size && len <= size-offset && len <= 65536);
+        CHECK(len+24 <= capacity-total);
+        total += len+24;
+    }
+    zicomm_requirements r;
+    TRY(zicomm_egress_requirements(&r));
+    if (!copy) TRY(zicomm_egress_release(h->o));
+    int rc = 0;
+    for (unsigned i = 0; i < count; i++) {
+        unsigned id = plan[3*i], offset = plan[3*i+1], len = plan[3*i+2];
+        unsigned char *dest = slab + result[0];
+        zicomm_egress *out = h->o;
+        if (!copy) {
+            rc = zicomm_egress_init(h->s,h->mem[2],r.size,dest,len+24,&out);
+            if (rc) break;
+        }
+        rc = zicomm_egress_prepare(out,h->keys+id-1,2,0,len?data+offset:NULL,len);
+        if (!rc) {
+            zicomm_commit frame;
+            rc = zicomm_egress_commit(out,&frame);
+            if (rc) {
+                if (zicomm_egress_cancel(out)) abort();
+            } else {
+                if (copy) memcpy(dest,frame.bytes.data,frame.bytes.len);
+                result[2+2*i] = (uint32_t)frame.sequence;
+                result[3+2*i] = (uint32_t)(frame.sequence>>32);
+                result[0] += frame.bytes.len;
+                result[1]++;
+                if (zicomm_egress_settle(out)) abort();
+            }
+        }
+        if (!copy && zicomm_egress_release(out)) abort();
+        if (rc) break;
+    }
+    if (!copy && zicomm_egress_init(h->s,h->mem[2],r.size,h->tx,sizeof h->tx,&h->o)) abort();
+    if (rc) h->failed = 1;
+    return rc;
+}
+
+// A synchronous metadata consumer. Only copied scalar rows escape settlement.
+int consume_frames(host *h, const unsigned char *data, unsigned size, unsigned limit, uint32_t *result) {
+    result[0] = result[1] = 0;
+    CHECK(!h->accepted && !h->failed && limit && limit<=128 && size<=1048576);
+    while (result[0]<size && result[1]<limit) {
+        unsigned n=size-result[0];
+        uint64_t meta[6]={0};
+        int rc=receive_one(h,data+result[0],n>65560?65560:n,meta);
+        result[0]+=meta[0];
+        if(rc)return rc;
+        CHECK(meta[0]);
+        if(meta[1]!=1)continue;
+        uint32_t *row=result+2+result[1]*5;
+        row[0]=meta[2];row[1]=(uint32_t)meta[3];row[2]=(uint32_t)(meta[3]>>32);
+        row[3]=meta[4];row[4]=meta[5];
+        TRY(settled(h));
+        result[1]++;
+    }
+    return 0;
+}
