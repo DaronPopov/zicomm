@@ -7,4 +7,4 @@ build(){
 build -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ../zig-out/b02-direct check
 build -O3
-../zig-out/b02-direct >direct.csv
+../zig-out/b02-direct >"${OUT:-.}/direct.csv"

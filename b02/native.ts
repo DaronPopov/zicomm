@@ -1,6 +1,6 @@
 import {dlopen,type Pointer} from "bun:ffi"
 import {signatures} from "../bun/signatures"
-const dir=import.meta.dir+"/../zig-out/"
+const dir=process.env.B02_DIR||import.meta.dir+"/../zig-out/"
 const abi=dlopen(process.env.ZICOMM_LIB||dir+"lib/libzicomm.so",signatures).symbols
 if(abi.zicomm_abi_version()!==0x01010000)throw Error("ABI")
 const P="ptr",U="u32",R="i32"

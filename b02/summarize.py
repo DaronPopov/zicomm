@@ -14,6 +14,7 @@ def summary(paths,out):
     return groups
 if __name__=='__main__':
     summary(['matrix','tcp','direct'],'summary')
+    summary(["paired"],"paired-summary")
     if pathlib.Path('workers.csv').exists():summary(['workers'],'workers-summary')
 if __name__=='__main__':
     for source,keys,fields in [('queued',2,3),('cost',2,3)]:
