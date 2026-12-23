@@ -486,3 +486,17 @@ encode 65536
 wire 65560
 receive 65536
 calls 5 explicit views 0
+start TCP 64
+encode 64
+wire 88
+socket accepted 88
+socket input 88
+receive 64
+calls including EOF 6 explicit views 0
+start TCP 65536
+encode 65536
+wire 65560
+socket accepted 65560
+socket input 65560
+receive 65536
+calls including EOF 6 explicit views 0

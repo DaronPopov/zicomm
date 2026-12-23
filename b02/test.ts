@@ -116,3 +116,23 @@ if(isMainThread){
  assert.throws(()=>s.send(1,p))
  console.log("mid-batch sequence failure retained committed row")
 }
+if(isMainThread){
+ const c=new Codec(),wire=new Uint8Array(28).subarray(1)
+ c.encode(0x1234567,0x123456789abcdefn,new Uint8Array([0,255,66]),wire)
+ assert.equal(Buffer.from(wire).toString("hex"),"5a434f4d00010200012345670123456789abcdef0000000300ff42")
+ assert.equal(c.decode(Buffer.from("5a434f4d0001010000000001000000000000000000000000","hex")),0n)
+ assert.equal(c.kind,1)
+ using s=new Native(1)
+ const input=p.slice(),out=new Uint8Array(3)
+ s.prepare(1,input);input.fill(0);s.commit()
+ assert.throws(()=>s.wire(out))
+ s.local(false);s.sent();s.accept()
+ assert.throws(()=>s.read(out.subarray(1)))
+ s.read(out);s.settle();assert.deepEqual(out,p)
+ const both=new Uint8Array([...encode(1,1n,p),...encode(1,2n,p)])
+ const used=s.feed(both)
+ assert.equal(used,27);s.settle()
+ assert.equal(s.feed(both.subarray(used)),27);s.settle()
+ s.finish()
+ console.log("literal vectors, snapshot, bounds and suffix passed")
+}

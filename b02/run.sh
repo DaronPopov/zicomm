@@ -27,6 +27,7 @@ unset ZICOMM_LIB B02_DIR
  done > "$OUT/drift.csv"
 ) >"$OUT/regression.log" 2>&1
 sh verify.sh >"$OUT/verify.log" 2>&1
+sh matched.sh >"$OUT/matched.csv"
 for script in cost measure tcp paired queued workers soak; do
  file=$script
  if [ "$script" = measure ]; then file=matrix; fi
